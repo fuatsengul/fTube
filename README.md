@@ -88,6 +88,14 @@ in `UserDefaults` — the durable local store on that platform.
 - **[Yattee](https://github.com/yattee/yattee)** — the reference for an Invidious client and for
   using mpv on Apple platforms.
 
+## How it was built
+
+fTube was designed and written collaboratively with **[Claude Code](https://claude.com/claude-code)**
+(Anthropic's Claude, Opus 4.8) — from the initial Invidious client and SwiftUI interface through the
+switch to mpv/MPVKit for reliable 1080p playback, the custom player controls, and this release. It
+was very much a pair‑programming effort: a human deciding what to build and how it should feel, and
+Claude doing much of the implementation, debugging, and on‑device iteration.
+
 ## License
 
 **[PolyForm Noncommercial License 1.0.0](LICENSE)** — you may use, modify, and share fTube freely
