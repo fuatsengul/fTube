@@ -1,0 +1,134 @@
+import SwiftUI
+
+struct HomeView: View {
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var coordinator: PlaybackCoordinator
+
+    @State private var sections: [HomeSection] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    struct HomeSection: Identifiable {
+        let id = UUID()
+        let title: String
+        let videos: [Video]
+    }
+
+    var body: some View {
+        Group {
+            if isLoading && sections.isEmpty {
+                StatusView(systemImage: "house", title: "Loading Home…", isLoading: true)
+            } else if let errorMessage, sections.isEmpty {
+                StatusView(systemImage: "wifi.exclamationmark", title: "Couldn’t load Home", message: errorMessage)
+            } else if sections.isEmpty {
+                emptyPlaceholder
+            } else {
+                content
+            }
+        }
+        // Reload when the server changes or when history changes (new watches → new recs).
+        .task(id: reloadKey) { await load() }
+    }
+
+    private var reloadKey: String {
+        "\(settings.serverURLString)|\(library.history.first?.id ?? "none")|\(library.history.count)"
+    }
+
+    private var emptyPlaceholder: some View {
+        VStack(spacing: 30) {
+            FTubeLogo(height: 70)
+            Text("Search for a video and play it. Your Home fills up with recommendations based on what you watch.")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 820)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var content: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 44) {
+                ForEach(sections) { section in
+                    VideoShelf(title: section.title, videos: section.videos) {
+                        coordinator.play($0)
+                    }
+                }
+            }
+            .padding(.top, 40)
+            .padding(.bottom, 20)
+        }
+    }
+
+    private func load() async {
+        guard let api = settings.api else {
+            errorMessage = "Set an Invidious server in Options."
+            return
+        }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        var built: [HomeSection] = []
+        let watchedIDs = Set(library.history.map(\.id))
+
+        // Enrich recent watches that are missing their recommendations (older entries).
+        var relatedByVideo: [(watched: Video, related: [Video])] = []
+        for watched in library.history.prefix(12) {
+            var related = watched.related
+            if related.isEmpty {
+                related = (try? await api.videoDetails(id: watched.id).video.related) ?? []
+            }
+            relatedByVideo.append((watched, related))
+        }
+
+        // 1) Continue where you left off.
+        if !library.history.isEmpty {
+            built.append(HomeSection(title: "Recently Watched", videos: Array(library.history.prefix(12))))
+        }
+
+        // 2) "Recommended for you" — pool recommendations across everything you've watched and
+        //    rank by how many of your watches recommend each one (co-occurrence), then recency.
+        var score: [String: (video: Video, count: Int, order: Int)] = [:]
+        for (idx, entry) in relatedByVideo.enumerated() {
+            for rel in entry.related where !watchedIDs.contains(rel.id) {
+                if let existing = score[rel.id] {
+                    score[rel.id] = (existing.video, existing.count + 1, existing.order)
+                } else {
+                    score[rel.id] = (rel, 1, idx)
+                }
+            }
+        }
+        let recommended = score.values
+            .sorted { a, b in a.count != b.count ? a.count > b.count : a.order < b.order }
+            .map(\.video)
+        if recommended.count >= 4 {
+            built.append(HomeSection(title: "Recommended for You", videos: Array(recommended.prefix(20))))
+        }
+
+        // 3) "Because you watched …" — a couple of focused rows for variety.
+        var usedRecommendationIDs = Set<String>()
+        for entry in relatedByVideo.prefix(3) {
+            let fresh = entry.related.filter { !watchedIDs.contains($0.id) && usedRecommendationIDs.insert($0.id).inserted }
+            if fresh.count >= 4 {
+                built.append(HomeSection(title: "Because you watched \(shortTitle(entry.watched.title))", videos: Array(fresh.prefix(16))))
+            }
+        }
+
+        // 4) Latest from channels you watch.
+        for channel in library.watchedChannels.prefix(4) {
+            if let videos = try? await api.channelVideos(id: channel.id), !videos.isEmpty {
+                built.append(HomeSection(title: "From \(channel.name)", videos: Array(videos.prefix(16))))
+            }
+        }
+
+        sections = built
+    }
+
+    private func shortTitle(_ title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespaces)
+        if trimmed.count <= 40 { return trimmed }
+        return String(trimmed.prefix(40)) + "…"
+    }
+}

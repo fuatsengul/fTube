@@ -1,0 +1,71 @@
+import Foundation
+import Combine
+
+/// User-configurable settings: the Invidious server and playback preferences.
+final class AppSettings: ObservableObject {
+    @Published var serverURLString: String {
+        didSet { UserDefaults.standard.set(serverURLString, forKey: Keys.server) }
+    }
+    @Published var proxyStreams: Bool {
+        didSet { UserDefaults.standard.set(proxyStreams, forKey: Keys.proxy) }
+    }
+    /// Preferred maximum vertical resolution.
+    @Published var preferredHeight: Int {
+        didSet { UserDefaults.standard.set(preferredHeight, forKey: Keys.height) }
+    }
+    /// When true, attempt 1080p adaptive (separate video+audio) before the reliable
+    /// progressive stream. Adaptive can stall on older Apple TVs, so this is opt-in.
+    @Published var preferHighQuality: Bool {
+        didSet { UserDefaults.standard.set(preferHighQuality, forKey: Keys.highQuality) }
+    }
+
+    private enum Keys {
+        static let server = "futube.serverURL"
+        static let proxy = "futube.proxyStreams"
+        static let height = "futube.preferredHeight"
+        static let highQuality = "futube.preferHighQuality"
+        static let migratedDirect = "futube.migratedDirectV1"
+    }
+
+    /// Public Invidious instances offered as quick presets in Options. You can also enter your
+    /// own instance (a self-hosted server generally gives the most reliable playback).
+    static let suggestedServers = [
+        "https://inv.nadeko.net",
+        "https://invidious.nerdvpn.de",
+        "https://yewtu.be",
+        "https://invidious.privacyredirect.com",
+    ]
+
+    // Apple TV HD (pre-4K) tops out at 1080p.
+    static let resolutionChoices = [1080, 720, 480, 360]
+
+    init() {
+        let defaults = UserDefaults.standard
+        serverURLString = defaults.string(forKey: Keys.server) ?? Self.suggestedServers[0]
+        proxyStreams = defaults.object(forKey: Keys.proxy) as? Bool ?? false
+        preferredHeight = defaults.object(forKey: Keys.height) as? Int ?? 1080
+        preferHighQuality = defaults.object(forKey: Keys.highQuality) as? Bool ?? false
+
+        // One-time migration: default playback to DIRECT (proxy off). Routing streams through
+        // the server proved unreliable/slow; direct YouTube CDN playback is faster on a home
+        // network. Users can still turn the proxy back on in Options if their network needs it.
+        if !defaults.bool(forKey: Keys.migratedDirect) {
+            proxyStreams = false
+            defaults.set(false, forKey: Keys.proxy)
+            defaults.set(true, forKey: Keys.migratedDirect)
+        }
+    }
+
+    var serverURL: URL? {
+        URL(string: serverURLString.trimmingCharacters(in: .whitespaces))
+    }
+
+    var api: InvidiousAPI? {
+        guard let serverURL else { return nil }
+        return InvidiousAPI(baseURL: serverURL, proxyStreams: proxyStreams)
+    }
+
+    func resolutionLabel(_ height: Int) -> String {
+        height == 0 ? "Highest available" : "\(height)p"
+    }
+}

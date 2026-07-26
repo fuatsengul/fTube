@@ -1,0 +1,7 @@
+{
+  "images" : [
+    { "idiom" : "tv", "filename" : "ts_2320.png", "scale" : "1x" },
+    { "idiom" : "tv", "filename" : "ts_4640.png", "scale" : "2x" }
+  ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}

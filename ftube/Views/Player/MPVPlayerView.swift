@@ -1,0 +1,478 @@
+import SwiftUI
+import os
+
+/// Lightweight logger for diagnosing playback (visible via `log show --info`).
+func FTLog(_ message: String) {
+    os_log("%{public}@", log: OSLog(subsystem: "com.futube.app", category: "playback"), type: .info, message)
+}
+
+/// A resolved source for mpv: a primary URL and an optional separate audio track.
+struct MPVSource: Equatable {
+    let videoURL: URL
+    let audioURL: URL?
+    let label: String
+    var isLive: Bool = false
+}
+
+/// A selectable quality (a video-only stream paired with the shared audio track).
+struct PlayerQuality: Identifiable, Hashable {
+    var id: String { label }
+    let label: String
+    let videoURL: URL
+    let audioURL: URL?
+    let height: Int
+    let codec: String?
+    let fps: Int?
+}
+
+/// Holds a weak reference to the live mpv view controller so SwiftUI can drive it.
+@MainActor
+final class MPVHolder: ObservableObject {
+    weak var controller: MPVMetalViewController?
+}
+
+private enum PField: Hashable {
+    case surface, scrubber, scrubCapture, play, quality, subtitles, option(String)
+}
+
+private enum Popup { case quality, subtitles }
+
+/// Full-screen mpv player.
+///
+/// Controls are standard focusable buttons navigated with the clickpad. The scrub bar is a
+/// button: click it to **unlock** scrubbing (left/right or swipe move the playhead), click
+/// again to **lock** it and jump there — the play/pause state is preserved. When controls are
+/// hidden, left/right seek directly.
+struct MPVPlayerScreen: View {
+    let source: MPVSource
+    let title: String
+    var qualities: [PlayerQuality] = []
+    var captions: [Caption] = []
+    let onExit: () -> Void
+
+    @StateObject private var holder = MPVHolder()
+    @FocusState private var focus: PField?
+
+    @State private var buffering = true
+    @State private var controlsVisible = true
+    @State private var popup: Popup?
+    @State private var scrubMode = false
+    @State private var currentTime: Double = 0
+    @State private var duration: Double = 0
+    @State private var isPaused = false
+    @State private var currentQuality: String
+    @State private var currentCaption = "off"
+    @State private var hideTask: Task<Void, Never>?
+    @State private var seekStep: Double = 10
+    @State private var lastSeekAt = Date.distantPast
+    @State private var scrubTime: Double = 0
+    @State private var scrubStart: Double = 0
+    @State private var lastLiveSeek = Date.distantPast
+
+    private let ticker = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
+    init(source: MPVSource, title: String, qualities: [PlayerQuality] = [], captions: [Caption] = [], onExit: @escaping () -> Void) {
+        self.source = source
+        self.title = title
+        self.qualities = qualities
+        self.captions = captions
+        self.onExit = onExit
+        _currentQuality = State(initialValue: source.label)
+    }
+
+    private var isLive: Bool { source.isLive }
+    private var displayTime: Double { scrubMode ? scrubTime : currentTime }
+    private var progress: Double { duration > 0 ? min(max(displayTime / duration, 0), 1) : 0 }
+    private var scrubberHot: Bool { scrubMode || focus == .scrubber }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            MPVContainer(source: source, holder: holder,
+                         onBuffering: { buffering = $0 },
+                         onEnd: onExit,
+                         onPan: handlePan)
+                .ignoresSafeArea()
+
+            if buffering && !scrubMode { ProgressView().scaleEffect(1.6).tint(.white) }
+
+            if controlsVisible {
+                controlBar
+            } else {
+                // Controls hidden: left/right seek directly; anything else reveals controls.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .focusable()
+                    .focused($focus, equals: .surface)
+                    .onMoveCommand { d in
+                        switch d {
+                        case .left where !isLive: seek(-1)
+                        case .right where !isLive: seek(1)
+                        default: showControls()
+                        }
+                    }
+                    .onTapGesture { showControls() }
+                    .onExitCommand { onExit() }
+            }
+
+            // Scrub-mode input capture: grabs left/right so focus can't move while scrubbing.
+            if scrubMode {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .focusable()
+                    .focused($focus, equals: .scrubCapture)
+                    .onMoveCommand { d in
+                        if d == .left { scrubBy(-1) } else if d == .right { scrubBy(1) }
+                    }
+                    .onTapGesture { commitScrub() }
+                    .onExitCommand { commitScrub() }
+            }
+
+            if let popup { popupOverlay(popup) }
+        }
+        .onPlayPauseCommand { togglePause() }
+        .onReceive(ticker) { _ in tick() }
+        .onAppear {
+            controlsVisible = true
+            focus = .play
+            scheduleHide()
+        }
+    }
+
+    // MARK: - Control bar
+
+    private var controlBar: some View {
+        VStack(spacing: 0) {
+            Spacer()
+            VStack(alignment: .leading, spacing: 24) {
+                Text(title)
+                    .font(.system(size: 42, weight: .bold))
+                    .lineLimit(1)
+                    .shadow(color: .black.opacity(0.5), radius: 6, y: 1)
+
+                if isLive {
+                    HStack(spacing: 12) {
+                        Circle().fill(.red).frame(width: 16, height: 16)
+                        Text("LIVE").font(.title3.weight(.bold))
+                        Spacer()
+                        Text(source.label).font(.callout).foregroundStyle(.white.opacity(0.6))
+                    }
+                } else {
+                    VStack(spacing: 12) {
+                        Button { toggleScrub() } label: { progressBar }
+                            .buttonStyle(.plain)
+                            .focused($focus, equals: .scrubber)
+                        HStack(spacing: 12) {
+                            Text(timeString(displayTime))
+                                .foregroundStyle(scrubberHot ? .white : .white.opacity(0.7))
+                            Spacer()
+                            if scrubberHot {
+                                Text(scrubMode ? "◀ ▶ scrub · click to set" : "click to scrub")
+                                    .foregroundStyle(.white.opacity(0.55))
+                                Spacer()
+                            }
+                            Text(timeString(duration)).foregroundStyle(.white.opacity(0.7))
+                        }
+                        .font(.callout.monospacedDigit())
+                    }
+                }
+
+                HStack(spacing: 18) {
+                    iconButton(isPaused ? "play.fill" : "pause.fill", .play) { togglePause() }
+                    if !qualities.isEmpty {
+                        textButton("Quality", .quality) { openPopup(.quality) }
+                    }
+                    textButton("Subtitles", .subtitles) { openPopup(.subtitles) }
+                    Spacer()
+                    Text(currentQuality).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.6))
+                }
+            }
+            .padding(.horizontal, 80)
+            .padding(.top, 170)
+            .padding(.bottom, 66)
+            .background(
+                LinearGradient(colors: [.clear, .black.opacity(0.35), .black.opacity(0.7), .black.opacity(0.95)],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+            )
+        }
+        .transition(.opacity)
+        .onExitCommand { hideControls() }
+    }
+
+    private var progressBar: some View {
+        let barHeight: CGFloat = scrubMode ? 12 : 7
+        let knob: CGFloat = scrubMode ? 28 : (scrubberHot ? 22 : 0)
+        return GeometryReader { geo in
+            let w = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(scrubberHot ? 0.3 : 0.22)).frame(height: barHeight)
+                Capsule().fill(.white).frame(width: max(barHeight, w * progress), height: barHeight)
+                if knob > 0 {
+                    Circle().fill(.white)
+                        .frame(width: knob, height: knob)
+                        .offset(x: w * progress - knob / 2)
+                        .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+                }
+            }
+            .frame(height: 30, alignment: .center)
+        }
+        .frame(height: 30)
+        .frame(maxWidth: .infinity)
+        .animation(.easeOut(duration: 0.15), value: scrubberHot)
+        .animation(.easeOut(duration: 0.15), value: scrubMode)
+    }
+
+    private func iconButton(_ systemName: String, _ target: PField, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName).font(.title3).frame(width: 46, height: 26).padding(12)
+        }
+        .buttonStyle(.card)
+        .focused($focus, equals: target)
+    }
+
+    private func textButton(_ label: String, _ target: PField, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(.callout.weight(.medium)).padding(.horizontal, 24).padding(.vertical, 14)
+        }
+        .buttonStyle(.card)
+        .focused($focus, equals: target)
+    }
+
+    // MARK: - Popups
+
+    private func popupOverlay(_ p: Popup) -> some View {
+        VStack {
+            Spacer()
+            HStack { popupCard(p); Spacer() }
+                .padding(.leading, 40)
+                .padding(.bottom, 210)
+        }
+    }
+
+    @ViewBuilder
+    private func popupCard(_ p: Popup) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(p == .quality ? "Quality" : "Subtitles")
+                .font(.headline).foregroundStyle(.secondary).padding(.bottom, 4)
+            ScrollView {
+                VStack(spacing: 4) {
+                    if p == .quality {
+                        ForEach(qualities) { q in
+                            popupRow(q.label, selected: q.label == currentQuality, id: q.id) { selectQuality(q) }
+                        }
+                    } else {
+                        popupRow("Off", selected: currentCaption == "off", id: "off") { selectCaption(nil) }
+                        ForEach(captions) { c in
+                            popupRow(c.label, selected: c.id == currentCaption, id: c.id) { selectCaption(c) }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 520)
+        }
+        .padding(24)
+        .frame(width: 480)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .onExitCommand { closePopup() }
+    }
+
+    private func popupRow(_ label: String, selected: Bool, id: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(label).lineLimit(1)
+                Spacer()
+                if selected { Image(systemName: "checkmark") }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .focused($focus, equals: .option(id))
+    }
+
+    // MARK: - Playback state
+
+    private func tick() {
+        guard let c = holder.controller else { return }
+        if !scrubMode { currentTime = c.currentTime }
+        duration = c.duration
+        isPaused = c.isPaused
+        c.setPanEnabled(scrubMode) // swipe only scrubs while unlocked
+    }
+
+    private func togglePause() {
+        holder.controller?.togglePause()
+        isPaused.toggle()
+        poke()
+    }
+
+    // MARK: - Scrubbing
+
+    private func toggleScrub() {
+        if scrubMode { commitScrub() } else { enterScrub() }
+    }
+
+    private func enterScrub() {
+        guard !isLive, duration > 0 else { return }
+        scrubMode = true
+        scrubTime = currentTime
+        scrubStart = currentTime
+        withAnimation { controlsVisible = true }
+        hideTask?.cancel()
+        focus = .scrubCapture
+    }
+
+    private func commitScrub() {
+        holder.controller?.seek(to: scrubTime)
+        currentTime = scrubTime
+        scrubMode = false
+        focus = .scrubber      // return to the (locked) scrub bar; play state unchanged
+        poke()
+    }
+
+    /// Discrete left/right scrub with acceleration (used while unlocked).
+    private func scrubBy(_ sign: Double) {
+        let now = Date()
+        seekStep = now.timeIntervalSince(lastSeekAt) < 0.6 ? min(seekStep * 1.6, 120) : 10
+        lastSeekAt = now
+        scrubTime = clampTime(scrubTime + sign * seekStep)
+        if Date().timeIntervalSince(lastLiveSeek) > 0.1 {
+            holder.controller?.seek(to: scrubTime)
+            lastLiveSeek = Date()
+        }
+    }
+
+    /// Kinetic swipe scrub (only while unlocked — the pan recognizer is disabled otherwise).
+    private func handlePan(_ phase: ScrubPhase, _ tx: CGFloat, _ vx: CGFloat) {
+        guard scrubMode, duration > 0 else { return }
+        let secPerPoint = min(max(duration / 3200.0, 0.025), 1.0)
+        switch phase {
+        case .began:
+            scrubStart = scrubTime
+        case .changed:
+            scrubTime = clampTime(scrubStart + Double(tx) * secPerPoint)
+            if Date().timeIntervalSince(lastLiveSeek) > 0.12 {
+                holder.controller?.seek(to: scrubTime)
+                lastLiveSeek = Date()
+            }
+        case .ended:
+            scrubTime = clampTime(scrubStart + Double(tx) * secPerPoint + Double(vx) * secPerPoint * 0.25)
+            holder.controller?.seek(to: scrubTime)
+        }
+    }
+
+    /// Direct accelerating seek used when controls are hidden.
+    private func seek(_ sign: Double) {
+        let now = Date()
+        seekStep = now.timeIntervalSince(lastSeekAt) < 0.6 ? min(seekStep * 1.6, 120) : 10
+        lastSeekAt = now
+        let delta = sign * seekStep
+        holder.controller?.seek(by: delta)
+        if duration > 0 { currentTime = min(max(currentTime + delta, 0), duration) }
+        poke()
+    }
+
+    private func clampTime(_ t: Double) -> Double { min(max(t, 0), duration) }
+
+    // MARK: - Options
+
+    private func openPopup(_ p: Popup) {
+        hideTask?.cancel()
+        withAnimation { popup = p }
+        focus = .option(p == .quality ? (qualities.first?.id ?? "off") : "off")
+    }
+
+    private func closePopup() {
+        let p = popup
+        withAnimation { popup = nil }
+        focus = (p == .quality) ? .quality : .subtitles
+        poke()
+    }
+
+    private func selectQuality(_ q: PlayerQuality) {
+        currentQuality = q.label
+        holder.controller?.reload(videoURL: q.videoURL, audioURL: q.audioURL, startAt: currentTime)
+        buffering = true
+        withAnimation { popup = nil }
+        focus = .quality
+        poke()
+    }
+
+    private func selectCaption(_ c: Caption?) {
+        if let c {
+            currentCaption = c.id
+            holder.controller?.addSubtitle(c.url)
+        } else {
+            currentCaption = "off"
+            holder.controller?.disableSubtitles()
+        }
+        withAnimation { popup = nil }
+        focus = .subtitles
+        poke()
+    }
+
+    // MARK: - Visibility
+
+    private func showControls() {
+        withAnimation { controlsVisible = true }
+        if focus == .surface || focus == nil { focus = .play }
+        scheduleHide()
+    }
+
+    private func hideControls() {
+        guard !scrubMode else { commitScrub(); return }
+        hideTask?.cancel()
+        withAnimation { controlsVisible = false }
+        focus = .surface
+    }
+
+    private func poke() {
+        withAnimation { controlsVisible = true }
+        scheduleHide()
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 5 * 1_000_000_000)
+            if !Task.isCancelled && !isPaused && popup == nil && !scrubMode {
+                withAnimation { controlsVisible = false }
+                focus = .surface
+            }
+        }
+    }
+
+    private func timeString(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let t = Int(seconds)
+        let h = t / 3600, m = (t % 3600) / 60, s = t % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+    }
+}
+
+private struct MPVContainer: UIViewControllerRepresentable {
+    let source: MPVSource
+    let holder: MPVHolder
+    let onBuffering: (Bool) -> Void
+    let onEnd: () -> Void
+    let onPan: (ScrubPhase, CGFloat, CGFloat) -> Void
+
+    func makeUIViewController(context: Context) -> MPVMetalViewController {
+        let vc = MPVMetalViewController()
+        vc.playURL = source.videoURL
+        vc.audioURL = source.audioURL
+        vc.onBuffering = onBuffering
+        vc.onFileLoaded = { onBuffering(false) }
+        vc.onEndFile = onEnd
+        vc.onPan = onPan
+        holder.controller = vc
+        FTLog("mpv loading \(source.label): \(source.videoURL.absoluteString.prefix(80))" + (source.audioURL != nil ? " (+audio)" : ""))
+        return vc
+    }
+
+    func updateUIViewController(_ vc: MPVMetalViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ vc: MPVMetalViewController, coordinator: ()) {
+        vc.stop()
+    }
+}

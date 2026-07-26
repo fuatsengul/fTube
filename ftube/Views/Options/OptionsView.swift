@@ -1,0 +1,100 @@
+import SwiftUI
+
+struct OptionsView: View {
+    @EnvironmentObject private var settings: AppSettings
+    @State private var serverDraft = ""
+    @State private var connectionState: ConnectionState = .unknown
+
+    enum ConnectionState: Equatable {
+        case unknown, checking, ok(String), failed(String)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Invidious Server") {
+                    TextField("https://invidious.example.com", text: $serverDraft)
+                        .textContentType(.URL)
+                        .autocorrectionDisabled()
+
+                    Button {
+                        settings.serverURLString = serverDraft.trimmingCharacters(in: .whitespaces)
+                        Task { await testConnection() }
+                    } label: {
+                        Label("Save & Test Connection", systemImage: "checkmark.circle")
+                    }
+
+                    connectionStatusRow
+
+                    Picker("Quick pick", selection: $serverDraft) {
+                        ForEach(AppSettings.suggestedServers, id: \.self) { server in
+                            Text(server).tag(server)
+                        }
+                    }
+                }
+
+                Section("Playback") {
+                    Picker("Preferred resolution", selection: $settings.preferredHeight) {
+                        ForEach(AppSettings.resolutionChoices, id: \.self) { h in
+                            Text(settings.resolutionLabel(h)).tag(h)
+                        }
+                    }
+
+                    Toggle(isOn: $settings.proxyStreams) {
+                        VStack(alignment: .leading) {
+                            Text("Proxy video through server")
+                            Text("Off (recommended): play directly from YouTube — faster and more reliable on a home network. On: route through your server if direct playback is blocked.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                }
+
+                Section("About") {
+                    LabeledContent("App", value: "fTube")
+                    LabeledContent("Version", value: "1.0")
+                    Text("A clean YouTube front-end for Apple TV, powered by Invidious. No ads, no tracking.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Options")
+        }
+        .onAppear { serverDraft = settings.serverURLString }
+    }
+
+    @ViewBuilder
+    private var connectionStatusRow: some View {
+        switch connectionState {
+        case .unknown:
+            EmptyView()
+        case .checking:
+            Label("Testing…", systemImage: "hourglass").foregroundStyle(.secondary)
+        case let .ok(detail):
+            Label(detail, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case let .failed(detail):
+            Label(detail, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+        }
+    }
+
+    private func testConnection() async {
+        guard let api = settings.api else {
+            connectionState = .failed("Invalid server URL")
+            return
+        }
+        connectionState = .checking
+        do {
+            let videos = try await api.trending()
+            connectionState = .ok("Connected — \(videos.count) trending videos")
+        } catch {
+            // Trending may be disabled; try popular before declaring failure.
+            do {
+                _ = try await api.popular()
+                connectionState = .ok("Connected")
+            } catch {
+                connectionState = .failed(error.localizedDescription)
+            }
+        }
+    }
+}

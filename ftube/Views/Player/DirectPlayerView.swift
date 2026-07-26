@@ -1,0 +1,109 @@
+import SwiftUI
+
+/// Fetches a video's streams and jumps straight into mpv playback — no detail page.
+/// mpv plays YouTube's adaptive streams directly: reliable 1080p for regular videos
+/// (H.264 video + AAC audio) and native HLS for live streams, plus quality & subtitle menus.
+struct DirectPlayerView: View {
+    let video: Video
+
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var library: Library
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var phase: Phase = .loading
+
+    enum Phase {
+        case loading
+        case ready(MPVSource, detailed: Video, qualities: [PlayerQuality], captions: [Caption])
+        case failed(String)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            switch phase {
+            case .loading:
+                StatusView(systemImage: "play.rectangle", title: "Loading \(video.title)…", isLoading: true)
+            case let .failed(message):
+                StatusView(systemImage: "exclamationmark.triangle", title: "Can’t play video", message: message)
+            case let .ready(source, detailedVideo, qualities, captions):
+                MPVPlayerScreen(source: source, title: detailedVideo.title, qualities: qualities, captions: captions) {
+                    dismiss()
+                }
+                .onAppear { library.recordWatch(detailedVideo) }
+            }
+        }
+        .task { await resolve() }
+    }
+
+    private func resolve() async {
+        guard let api = settings.api else {
+            phase = .failed("Set an Invidious server in Options.")
+            return
+        }
+        do {
+            let (detailedVideo, streams, captions) = try await api.videoDetails(id: video.id)
+            let qualities = Self.qualityOptions(streams)
+            FTLog("details ok for \(video.id): live=\(detailedVideo.isLive), \(streams.count) streams, \(qualities.count) qualities, \(captions.count) captions")
+            guard let source = Self.bestSource(streams, qualities: qualities, isLive: detailedVideo.isLive, preferredHeight: settings.preferredHeight) else {
+                phase = .failed("No playable streams were found for this video.")
+                return
+            }
+            phase = .ready(source, detailed: detailedVideo, qualities: qualities, captions: captions)
+        } catch {
+            FTLog("details FAILED for \(video.id): \(error)")
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Initial source. Only *actual* live streams use HLS (some Invidious instances now expose
+    /// an `hlsUrl` for on-demand videos too, but that proxied HLS stalls — VODs must use the
+    /// reliable adaptive H.264 path). For VODs: best H.264 ≤ cap, else any adaptive, else
+    /// progressive.
+    static func bestSource(_ streams: [PlaybackStream], qualities: [PlayerQuality], isLive: Bool, preferredHeight cap: Int) -> MPVSource? {
+        if isLive, let hls = streams.first(where: { $0.kind == .hls }) {
+            return MPVSource(videoURL: hls.url, audioURL: nil, label: "Live (HLS)", isLive: true)
+        }
+        // Prefer H.264 within the cap (reliable hardware decode), else highest H.264, else any.
+        let h264 = qualities.filter { $0.codec == "h264" }
+        let pick = h264.first(where: { $0.height <= cap }) ?? h264.first ?? qualities.first
+        if let q = pick {
+            return MPVSource(videoURL: q.videoURL, audioURL: q.audioURL, label: q.label)
+        }
+        if let p = streams.filter({ $0.kind == .progressive }).sorted(by: { ($0.height ?? 0) > ($1.height ?? 0) }).first {
+            return MPVSource(videoURL: p.url, audioURL: nil, label: p.height.map { "\($0)p" } ?? "Auto")
+        }
+        // Last resort: a stray HLS (e.g. VOD with no usable adaptive/progressive).
+        if let hls = streams.first(where: { $0.kind == .hls }) {
+            return MPVSource(videoURL: hls.url, audioURL: nil, label: "Auto (HLS)", isLive: isLive)
+        }
+        return nil
+    }
+
+    /// All selectable qualities across codecs/frame-rates, best first (Yattee-style detail).
+    static func qualityOptions(_ streams: [PlaybackStream]) -> [PlayerQuality] {
+        let adaptive = streams.filter { $0.kind == .adaptive && $0.audioURL != nil && $0.height != nil }
+        // Codec preference for ordering at equal resolution: H.264, then VP9, then AV1.
+        func codecRank(_ c: String?) -> Int { c == "h264" ? 0 : (c == "vp9" ? 1 : 2) }
+        let sorted = adaptive.sorted {
+            let ha = $0.height ?? 0, hb = $1.height ?? 0
+            if ha != hb { return ha > hb }
+            if ($0.fps ?? 0) != ($1.fps ?? 0) { return ($0.fps ?? 0) > ($1.fps ?? 0) }
+            return codecRank($0.videoCodec) < codecRank($1.videoCodec)
+        }
+        var seen = Set<String>()
+        return sorted.compactMap { s in
+            guard let h = s.height else { return nil }
+            let label = qualityLabel(height: h, fps: s.fps, codec: s.codecName)
+            guard seen.insert(label).inserted else { return nil }
+            return PlayerQuality(label: label, videoURL: s.url, audioURL: s.audioURL, height: h, codec: s.videoCodec, fps: s.fps)
+        }
+    }
+
+    private static func qualityLabel(height: Int, fps: Int?, codec: String?) -> String {
+        var res = "\(height)p"
+        if let fps, fps >= 50 { res += "\(fps)" }
+        if let codec { return "\(res) · \(codec)" }
+        return res
+    }
+}

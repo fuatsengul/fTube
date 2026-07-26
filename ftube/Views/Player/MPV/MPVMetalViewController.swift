@@ -1,0 +1,250 @@
+import Foundation
+import UIKit
+import Libmpv
+
+enum ScrubPhase { case began, changed, ended }
+
+/// Minimal libmpv player rendered via MoltenVK into a CAMetalLayer.
+/// Adapted from the MPVKit tvOS demo, with support for a separate audio track
+/// (so we can play YouTube's split video-only + audio-only adaptive streams) and
+/// buffering / end-of-file callbacks.
+final class MPVMetalViewController: UIViewController {
+    var metalLayer = MetalLayer()
+    var mpv: OpaquePointer!
+    private lazy var queue = DispatchQueue(label: "mpv", qos: .userInitiated)
+
+    /// Set before the view loads. `audioURL` is an optional separate audio track.
+    var playURL: URL?
+    var audioURL: URL?
+
+    var onBuffering: ((Bool) -> Void)?
+    var onEndFile: (() -> Void)?
+    var onFileLoaded: (() -> Void)?
+    /// Horizontal pan on the remote touch surface: (phase, translationX, velocityX).
+    var onPan: ((ScrubPhase, CGFloat, CGFloat) -> Void)?
+    private var panRecognizer: UIPanGestureRecognizer?
+
+    /// Enable pan-scrubbing only while the scrub bar is focused, so swipes otherwise pass
+    /// through to the focus engine for navigating between controls.
+    func setPanEnabled(_ enabled: Bool) {
+        panRecognizer?.isEnabled = enabled
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        metalLayer.frame = view.frame
+        metalLayer.contentsScale = UIScreen.main.nativeScale
+        metalLayer.framebufferOnly = true
+        metalLayer.backgroundColor = UIColor.black.cgColor
+        view.layer.addSublayer(metalLayer)
+
+        // Keep the screen awake during playback (mpv, unlike AVPlayer, doesn't do this for us).
+        UIApplication.shared.isIdleTimerDisabled = true
+
+        // Kinetic scrubbing: horizontal pan on the remote touch surface. Disabled until the
+        // scrub bar is focused so it doesn't swallow swipes meant for control navigation.
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.isEnabled = false
+        view.addGestureRecognizer(pan)
+        panRecognizer = pan
+
+        setupMpv()
+
+        if let url = playURL {
+            loadFile(url, audioURL: audioURL)
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        metalLayer.frame = view.frame
+    }
+
+    @objc private func handlePan(_ g: UIPanGestureRecognizer) {
+        let tx = g.translation(in: view).x
+        let vx = g.velocity(in: view).x
+        switch g.state {
+        case .began: onPan?(.began, tx, vx)
+        case .changed: onPan?(.changed, tx, vx)
+        case .ended, .cancelled, .failed: onPan?(.ended, tx, vx)
+        default: break
+        }
+    }
+
+    private func setupMpv() {
+        mpv = mpv_create()
+        if mpv == nil {
+            FTLog("mpv: failed creating context")
+            return
+        }
+        FTLog("mpv: context created")
+
+#if DEBUG
+        checkError(mpv_request_log_messages(mpv, "info"))
+#else
+        checkError(mpv_request_log_messages(mpv, "no"))
+#endif
+        checkError(mpv_set_option(mpv, "wid", MPV_FORMAT_INT64, &metalLayer))
+        checkError(mpv_set_option_string(mpv, "subs-match-os-language", "yes"))
+        checkError(mpv_set_option_string(mpv, "subs-fallback", "yes"))
+        checkError(mpv_set_option_string(mpv, "vo", "gpu-next"))
+        checkError(mpv_set_option_string(mpv, "gpu-api", "vulkan"))
+        checkError(mpv_set_option_string(mpv, "gpu-context", "moltenvk"))
+        checkError(mpv_set_option_string(mpv, "hwdec", "videotoolbox"))
+        checkError(mpv_set_option_string(mpv, "video-rotate", "no"))
+        // Reasonable network caching for smooth streaming.
+        checkError(mpv_set_option_string(mpv, "cache", "yes"))
+        checkError(mpv_set_option_string(mpv, "demuxer-max-bytes", "64MiB"))
+        checkError(mpv_set_option_string(mpv, "user-agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"))
+
+        checkError(mpv_initialize(mpv))
+        FTLog("mpv: initialized (vo=gpu-next, moltenvk, hwdec=videotoolbox)")
+
+        mpv_observe_property(mpv, 0, "paused-for-cache", MPV_FORMAT_FLAG)
+        mpv_set_wakeup_callback(self.mpv, { ctx in
+            let client = unsafeBitCast(ctx, to: MPVMetalViewController.self)
+            client.readEvents()
+        }, UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque()))
+    }
+
+    func loadFile(_ url: URL, audioURL: URL? = nil) {
+        // mpv loadfile: <url> <flags> <index> <options>. The options list is comma-separated
+        // key=value, so the audio URL (which contains commas) must use mpv's %<len>% escaping.
+        var args: [String] = [url.absoluteString, "replace"]
+        if let audioURL {
+            let value = audioURL.absoluteString
+            let escaped = "%\(value.utf8.count)%\(value)"
+            args.append("0") // index
+            args.append("audio-file=\(escaped)")
+        }
+        command("loadfile", args: args)
+    }
+
+    /// Reloads with a different quality (video URL + optional audio), resuming at `startAt`.
+    func reload(videoURL: URL, audioURL: URL?, startAt: Double) {
+        var options = ["start=\(Int(max(startAt, 0)))"]
+        if let audioURL {
+            let value = audioURL.absoluteString
+            options.append("audio-file=%\(value.utf8.count)%\(value)")
+        }
+        command("loadfile", args: [videoURL.absoluteString, "replace", "0", options.joined(separator: ",")])
+    }
+
+    /// Adds and selects an external subtitle track.
+    func addSubtitle(_ url: URL) {
+        command("sub-add", args: [url.absoluteString, "select"])
+    }
+
+    func disableSubtitles() {
+        guard mpv != nil else { return }
+        mpv_set_property_string(mpv, "sid", "no")
+    }
+
+    func togglePause() { getFlag("pause") ? play() : pause() }
+    func play() { setFlag("pause", false) }
+    func pause() { setFlag("pause", true) }
+
+    var currentTime: Double { getDouble("time-pos") }
+    var duration: Double { getDouble("duration") }
+    var isPaused: Bool { getFlag("pause") }
+
+    /// Seeks relative to the current position (seconds; negative = back).
+    func seek(by seconds: Double) {
+        command("seek", args: [String(seconds), "relative"])
+    }
+
+    /// Seeks to an absolute position (seconds).
+    func seek(to seconds: Double) {
+        command("seek", args: [String(seconds), "absolute"])
+    }
+
+    private func getDouble(_ name: String) -> Double {
+        guard mpv != nil else { return 0 }
+        var data = Double()
+        mpv_get_property(mpv, name, MPV_FORMAT_DOUBLE, &data)
+        return data.isNaN ? 0 : data
+    }
+
+    func stop() {
+        UIApplication.shared.isIdleTimerDisabled = false
+        guard mpv != nil else { return }
+        command("stop", args: [])
+        mpv_terminate_destroy(mpv)
+        mpv = nil
+    }
+
+    // MARK: - mpv helpers
+
+    private func getFlag(_ name: String) -> Bool {
+        var data = Int64()
+        mpv_get_property(mpv, name, MPV_FORMAT_FLAG, &data)
+        return data > 0
+    }
+
+    private func setFlag(_ name: String, _ flag: Bool) {
+        guard mpv != nil else { return }
+        var data: Int = flag ? 1 : 0
+        mpv_set_property(mpv, name, MPV_FORMAT_FLAG, &data)
+    }
+
+    private func command(_ command: String, args: [String?] = []) {
+        guard mpv != nil else { return }
+        var cargs = makeCArgs(command, args).map { $0.flatMap { UnsafePointer<CChar>(strdup($0)) } }
+        defer { for ptr in cargs where ptr != nil { free(UnsafeMutablePointer(mutating: ptr!)) } }
+        checkError(mpv_command(mpv, &cargs))
+    }
+
+    private func makeCArgs(_ command: String, _ args: [String?]) -> [String?] {
+        var strArgs = args
+        strArgs.insert(command, at: 0)
+        strArgs.append(nil)
+        return strArgs
+    }
+
+    private func readEvents() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            while self.mpv != nil {
+                let event = mpv_wait_event(self.mpv, 0)
+                if event?.pointee.event_id == MPV_EVENT_NONE { break }
+                switch event!.pointee.event_id {
+                case MPV_EVENT_PROPERTY_CHANGE:
+                    let dataOpaquePtr = OpaquePointer(event!.pointee.data)
+                    if let property = UnsafePointer<mpv_event_property>(dataOpaquePtr)?.pointee {
+                        let name = String(cString: property.name)
+                        if name == "paused-for-cache" {
+                            let buffering = UnsafePointer<Bool>(OpaquePointer(property.data))?.pointee ?? false
+                            DispatchQueue.main.async { self.onBuffering?(buffering) }
+                        }
+                    }
+                case MPV_EVENT_FILE_LOADED:
+                    FTLog("mpv: file loaded")
+                    DispatchQueue.main.async { self.onFileLoaded?() }
+                case MPV_EVENT_END_FILE:
+                    let ef = UnsafePointer<mpv_event_end_file>(OpaquePointer(event!.pointee.data))?.pointee
+                    let reason = ef?.reason
+                    FTLog("mpv: end-file reason=\(reason?.rawValue ?? 999) err=\(ef?.error ?? 0)")
+                    DispatchQueue.main.async { self.onEndFile?() }
+                case MPV_EVENT_SHUTDOWN:
+                    mpv_terminate_destroy(self.mpv)
+                    self.mpv = nil
+                case MPV_EVENT_LOG_MESSAGE:
+                    let msg = UnsafeMutablePointer<mpv_event_log_message>(OpaquePointer(event!.pointee.data))
+                    if let msg {
+                        print("[mpv] \(String(cString: msg.pointee.prefix)) \(String(cString: msg.pointee.level)): \(String(cString: msg.pointee.text))", terminator: "")
+                    }
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    private func checkError(_ status: CInt) {
+        if status < 0 {
+            FTLog("mpv API error: \(String(cString: mpv_error_string(status)))")
+        }
+    }
+}
