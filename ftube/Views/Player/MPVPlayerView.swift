@@ -73,6 +73,18 @@ struct MPVPlayerScreen: View {
     @State private var scrubStart: Double = 0
     @State private var lastLiveSeek = Date.distantPast
 
+    // Tap-to-skip: a burst of taps on one side of the touch surface.
+    @State private var tapSide = 0            // -1 back, +1 forward
+    @State private var tapCount = 0
+    @State private var lastTapAt = Date.distantPast
+    @State private var skipHint: (side: Int, seconds: Int)?
+    @State private var hintTask: Task<Void, Never>?
+
+    /// Offsets applied as taps continue: double-tap = 10s, then 30, 60, 120.
+    private static let skipSteps: [Double] = [10, 30, 60, 120]
+    /// Taps further apart than this start a new burst.
+    private static let tapBurstWindow: TimeInterval = 1.2
+
     private let ticker = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     init(source: MPVSource,
@@ -102,10 +114,12 @@ struct MPVPlayerScreen: View {
             MPVContainer(source: source, holder: holder,
                          onBuffering: { buffering = $0 },
                          onEnd: onExit,
-                         onPan: handlePan)
+                         onPan: handlePan,
+                         onSurfaceTap: handleSurfaceTap)
                 .ignoresSafeArea()
 
             if buffering && !scrubMode { ProgressView().scaleEffect(1.6).tint(.white) }
+            skipHintOverlay
 
             if controlsVisible {
                 controlBar
@@ -325,6 +339,68 @@ struct MPVPlayerScreen: View {
         poke()
     }
 
+    // MARK: - Tap to skip
+
+    /// With the controls hidden, a double tap on one side of the remote's touch surface jumps
+    /// 10s that way; continuing to tap escalates the jump to 30, 60 then 120.
+    private func handleSurfaceTap(_ normalizedX: CGFloat) {
+        // Only when the controls are out of the way, and only for seekable video.
+        guard !controlsVisible, popup == nil, !scrubMode, duration > 0 else { return }
+
+        // Ignore the middle of the surface so ordinary touches don't seek.
+        let side: Int
+        if normalizedX < 0.4 { side = -1 } else if normalizedX > 0.6 { side = 1 } else { return }
+
+        let now = Date()
+        let continues = side == tapSide && now.timeIntervalSince(lastTapAt) <= Self.tapBurstWindow
+        tapSide = side
+        lastTapAt = now
+        tapCount = continues ? tapCount + 1 : 1
+
+        // The first tap only arms the burst — the jump starts on the double tap.
+        guard tapCount >= 2 else { return }
+
+        let step = Self.skipSteps[min(tapCount - 2, Self.skipSteps.count - 1)]
+        let delta = Double(side) * step
+        holder.controller?.seek(by: delta)
+        currentTime = clampTime(currentTime + delta)
+        showSkipHint(side: side, seconds: Int(step))
+    }
+
+    private func showSkipHint(side: Int, seconds: Int) {
+        withAnimation(.easeOut(duration: 0.12)) { skipHint = (side, seconds) }
+        hintTask?.cancel()
+        hintTask = Task {
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            if !Task.isCancelled {
+                withAnimation(.easeOut(duration: 0.25)) { skipHint = nil }
+            }
+        }
+    }
+
+    /// Big skip badge on the side being jumped.
+    @ViewBuilder
+    private var skipHintOverlay: some View {
+        if let hint = skipHint {
+            HStack {
+                if hint.side > 0 { Spacer() }
+                VStack(spacing: 8) {
+                    Image(systemName: hint.side > 0 ? "goforward" : "gobackward")
+                        .font(.system(size: 72, weight: .light))
+                    Text("\(hint.seconds)")
+                        .font(.system(size: 50, weight: .bold).monospacedDigit())
+                }
+                .foregroundStyle(.white)
+                .frame(width: 220, height: 220)
+                .background(Circle().fill(.black.opacity(0.6)))
+                .padding(.horizontal, 130)
+                if hint.side < 0 { Spacer() }
+            }
+            .transition(.opacity)
+            .allowsHitTesting(false)
+        }
+    }
+
     // MARK: - Scrubbing
 
     private func toggleScrub() {
@@ -475,6 +551,7 @@ private struct MPVContainer: UIViewControllerRepresentable {
     let onBuffering: (Bool) -> Void
     let onEnd: () -> Void
     let onPan: (ScrubPhase, CGFloat, CGFloat) -> Void
+    let onSurfaceTap: (CGFloat) -> Void
 
     func makeUIViewController(context: Context) -> MPVMetalViewController {
         let vc = MPVMetalViewController()
@@ -484,6 +561,7 @@ private struct MPVContainer: UIViewControllerRepresentable {
         vc.onFileLoaded = { onBuffering(false) }
         vc.onEndFile = onEnd
         vc.onPan = onPan
+        vc.onSurfaceTap = onSurfaceTap
         holder.controller = vc
         FTLog("mpv loading \(source.label): \(source.videoURL.absoluteString.prefix(80))" + (source.audioURL != nil ? " (+audio)" : ""))
         return vc

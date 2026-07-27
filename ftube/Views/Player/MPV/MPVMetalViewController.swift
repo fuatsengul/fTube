@@ -22,7 +22,13 @@ final class MPVMetalViewController: UIViewController {
     var onFileLoaded: (() -> Void)?
     /// Horizontal pan on the remote touch surface: (phase, translationX, velocityX).
     var onPan: ((ScrubPhase, CGFloat, CGFloat) -> Void)?
+    /// A light tap (no click) on the remote touch surface, reported as a normalised x
+    /// position 0…1 across the touch surface. Drives tap-to-skip.
+    var onSurfaceTap: ((CGFloat) -> Void)?
+
     private var panRecognizer: UIPanGestureRecognizer?
+    /// Where the current touch landed — indirect touches report position via touchesBegan.
+    private var lastTouchX: CGFloat?
 
     /// Enable pan-scrubbing only while the scrub bar is focused, so swipes otherwise pass
     /// through to the focus engine for navigating between controls.
@@ -49,6 +55,13 @@ final class MPVMetalViewController: UIViewController {
         view.addGestureRecognizer(pan)
         panRecognizer = pan
 
+        // Light taps (touch only, not a click) on the remote surface — tap-to-skip.
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleSurfaceTap(_:)))
+        tap.numberOfTapsRequired = 1
+        tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
+        tap.cancelsTouchesInView = false
+        view.addGestureRecognizer(tap)
+
         setupMpv()
 
         if let url = playURL {
@@ -59,6 +72,22 @@ final class MPVMetalViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         metalLayer.frame = view.frame
+    }
+
+    // Indirect (remote) touches report their surface position here; the tap recogniser's own
+    // location is unreliable for them, so remember the most recent one.
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        if let touch = touches.first, touch.type == .indirect {
+            lastTouchX = touch.location(in: view).x
+        }
+    }
+
+    @objc private func handleSurfaceTap(_ g: UITapGestureRecognizer) {
+        let width = view.bounds.width
+        guard width > 0 else { return }
+        let x = lastTouchX ?? g.location(in: view).x
+        onSurfaceTap?(min(max(x / width, 0), 1))
     }
 
     @objc private func handlePan(_ g: UIPanGestureRecognizer) {
