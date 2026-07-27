@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// Compact profile control for the main UI: shows who's watching and opens a dropdown to
-/// switch profiles. Leaving a kids profile asks for the parental PIN.
+/// The corner profile button: a circular avatar pinned to the top-right of the app that opens
+/// a dropdown to switch profiles. Leaving a kids profile asks for the parental PIN.
 struct ProfileMenu: View {
     @EnvironmentObject private var profiles: ProfileStore
 
-    var showsName: Bool = true
+    var diameter: CGFloat = 58
     @State private var pinPrompt: PINPrompt?
+    @FocusState private var focused: Bool
 
     private var current: Profile? { profiles.current }
 
@@ -33,21 +34,15 @@ struct ProfileMenu: View {
                 Label("Manage Profiles…", systemImage: "square.and.pencil")
             }
         } label: {
-            HStack(spacing: 12) {
-                avatar
-                if showsName, let current {
-                    Text(current.name)
-                        .font(.callout.weight(.medium))
-                        .lineLimit(1)
-                }
-                Image(systemName: "chevron.down")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
+            avatar
+                .overlay(Circle().strokeBorder(.white, lineWidth: focused ? 4 : 0))
+                .scaleEffect(focused ? 1.12 : 1)
+                .animation(.easeOut(duration: 0.15), value: focused)
         }
         .menuStyle(.automatic)
+        .buttonStyle(BareButtonStyle())
+        .focusEffectDisabled()
+        .focused($focused)
         .sheet(item: $pinPrompt) { prompt in
             PINEntryView(title: prompt.title, subtitle: prompt.subtitle) { entered in
                 guard profiles.verify(pin: entered) else { return false }
@@ -63,14 +58,17 @@ struct ProfileMenu: View {
             Circle()
                 .fill(LinearGradient(colors: [current.color, current.color.opacity(0.6)],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 44, height: 44)
+                .frame(width: diameter, height: diameter)
                 .overlay(
                     Image(systemName: current.symbol)
-                        .font(.system(size: 20))
+                        .font(.system(size: diameter * 0.44))
                         .foregroundStyle(.white)
                 )
+                .shadow(color: .black.opacity(0.5), radius: 8, y: 3)
         } else {
-            Image(systemName: "person.crop.circle").font(.title2)
+            Image(systemName: "person.crop.circle")
+                .font(.system(size: diameter))
+                .foregroundStyle(.white)
         }
     }
 

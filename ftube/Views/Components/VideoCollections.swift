@@ -20,7 +20,6 @@ struct ScreenHeader<Trailing: View>: View {
                 .font(.system(size: 52, weight: .bold))
             Spacer(minLength: 40)
             trailing()
-            ProfileMenu(showsName: false)
         }
         .padding(.horizontal, screenMargin)
         .padding(.top, 30)

@@ -34,5 +34,13 @@ struct RootView: View {
         .onChange(of: profiles.current) { _, profile in
             library.load(profile: profile?.id)
         }
+        .onAppear {
+            // Debug: `-autoprofile` skips the picker so screenshots can reach the main UI.
+            if ProcessInfo.processInfo.arguments.contains("-autoprofile"),
+               profiles.current == nil, let first = profiles.profiles.first {
+                profiles.select(first)
+                library.load(profile: first.id)
+            }
+        }
     }
 }

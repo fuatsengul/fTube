@@ -62,20 +62,13 @@ struct HomeView: View {
     private var content: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 44) {
-                // Home has no title, so the profile control rides at the top-right.
-                HStack {
-                    Spacer()
-                    ProfileMenu()
-                }
-                .padding(.horizontal, screenMargin)
-
                 ForEach(sections) { section in
                     VideoShelf(title: section.title, videos: section.videos) {
                         coordinator.play($0)
                     }
                 }
             }
-            .padding(.top, 24)
+            .padding(.top, 40)
             .padding(.bottom, 20)
         }
     }

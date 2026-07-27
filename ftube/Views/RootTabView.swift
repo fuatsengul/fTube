@@ -62,6 +62,12 @@ struct RootTabView: View {
                     .tabItem { Label("Options", systemImage: "gearshape.fill") }
             }
         }
+        // One persistent profile button in the top-right corner, across every tab. Sitting on
+        // the tab-bar row keeps it reachable: press right from the last tab.
+        .overlay(alignment: .topTrailing) {
+            ProfileMenu(diameter: 62)
+                .padding(.trailing, 60)
+        }
         .environmentObject(coordinator)
         .fullScreenCover(item: $coordinator.session) { session in
             DirectPlayerView(video: session.video)

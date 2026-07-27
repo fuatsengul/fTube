@@ -48,7 +48,6 @@ struct SearchView: View {
                 }
                 .buttonStyle(.plain)
             }
-            ProfileMenu(showsName: false)
         }
         .padding(.horizontal, screenMargin)
         .padding(.top, 30)
