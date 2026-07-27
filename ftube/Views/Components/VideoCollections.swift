@@ -15,11 +15,12 @@ struct ScreenHeader<Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: .center) {
             Text(title)
                 .font(.system(size: 52, weight: .bold))
             Spacer(minLength: 40)
             trailing()
+            ProfileMenu(showsName: false)
         }
         .padding(.horizontal, screenMargin)
         .padding(.top, 30)

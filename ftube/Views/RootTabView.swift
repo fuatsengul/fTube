@@ -5,9 +5,15 @@ import SwiftUI
 @MainActor
 final class PlaybackCoordinator: ObservableObject {
     @Published var session: PlaybackSession?
+    /// Set to push a channel's video list over the current tab.
+    @Published var channel: Channel?
 
     func play(_ video: Video) {
         session = PlaybackSession(video: video)
+    }
+
+    func openChannel(id: String, name: String) {
+        channel = Channel(id: id, name: name)
     }
 }
 
@@ -30,11 +36,9 @@ struct RootTabView: View {
             HomeView()
                 .tabItem { Label("Home", systemImage: "house.fill") }
 
-            if isChild {
-                // Browsable channel tiles are the main way kids explore without typing.
-                ChannelsView()
-                    .tabItem { Label("Channels", systemImage: "person.2.fill") }
-            }
+            // Browsable channel tiles: the approved list for kids, watched channels for adults.
+            ChannelsView()
+                .tabItem { Label("Channels", systemImage: "person.2.fill") }
 
             if !isChild || profiles.childSearchEnabled {
                 SearchView()
@@ -62,6 +66,10 @@ struct RootTabView: View {
         .fullScreenCover(item: $coordinator.session) { session in
             DirectPlayerView(video: session.video)
                 .ignoresSafeArea()
+        }
+        .fullScreenCover(item: $coordinator.channel) { channel in
+            ChannelVideosView(channel: channel)
+                .environmentObject(coordinator)
         }
         .onAppear {
             // Debug: `-autoplay <videoID>` launches straight into playback for diagnostics.

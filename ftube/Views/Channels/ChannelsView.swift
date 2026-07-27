@@ -8,8 +8,6 @@ struct ChannelsView: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var coordinator: PlaybackCoordinator
 
-    @State private var openChannel: Channel?
-
     private var channels: [Channel] {
         (profiles.current?.isChild ?? false) ? profiles.approvedChannels : library.watchedChannels
     }
@@ -31,16 +29,15 @@ struct ChannelsView: View {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 50) {
                         ForEach(channels) { channel in
-                            ChannelTile(channel: channel) { openChannel = channel }
+                            ChannelTile(channel: channel) {
+                                coordinator.openChannel(id: channel.id, name: channel.name)
+                            }
                         }
                     }
                     .padding(.horizontal, screenMargin)
                     .padding(.vertical, 40)
                 }
             }
-        }
-        .fullScreenCover(item: $openChannel) { channel in
-            ChannelVideosView(channel: channel)
         }
     }
 }

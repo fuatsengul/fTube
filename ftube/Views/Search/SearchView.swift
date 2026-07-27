@@ -48,6 +48,7 @@ struct SearchView: View {
                 }
                 .buttonStyle(.plain)
             }
+            ProfileMenu(showsName: false)
         }
         .padding(.horizontal, screenMargin)
         .padding(.top, 30)
@@ -62,15 +63,24 @@ struct SearchView: View {
             statusRow { StatusView(systemImage: "wifi.exclamationmark", title: "Search failed", message: errorMessage) }
         } else if results.isEmpty {
             statusRow {
-                StatusView(
-                    systemImage: "magnifyingglass",
-                    title: query.isEmpty ? "Search for videos" : "No results",
-                    message: query.isEmpty
-                        ? (isChild
-                            ? "Find videos from your channels."
-                            : "Type to find videos — no ads, no tracking.")
-                        : (isChild ? "Try another word — you can only find videos from your channels." : nil)
-                )
+                if isChild && profiles.approvedChannels.isEmpty {
+                    // Nothing can ever match until a parent approves a channel — say so.
+                    StatusView(
+                        systemImage: "figure.child",
+                        title: "No channels yet",
+                        message: "A grown-up needs to approve some channels first, in Options → Parental Controls."
+                    )
+                } else {
+                    StatusView(
+                        systemImage: "magnifyingglass",
+                        title: query.isEmpty ? "Search for videos" : "No results",
+                        message: query.isEmpty
+                            ? (isChild
+                                ? "Find videos from your \(profiles.approvedChannels.count) channels."
+                                : "Type to find videos — no ads, no tracking.")
+                            : (isChild ? "Try another word — search only looks in your channels." : nil)
+                    )
+                }
             }
         } else {
             let columns = [GridItem(.adaptive(minimum: 420, maximum: 520), spacing: 60)]

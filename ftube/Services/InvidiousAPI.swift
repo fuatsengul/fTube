@@ -43,6 +43,18 @@ struct InvidiousAPI {
         return results.compactMap { $0.video?.toVideo(baseURL: baseURL) }
     }
 
+    /// Searches for channels (used by parental controls to build the kids allowlist).
+    func searchChannels(_ query: String) async throws -> [Channel] {
+        let results: [IVChannelResult] = try await get(
+            "/api/v1/search",
+            query: [
+                URLQueryItem(name: "q", value: query),
+                URLQueryItem(name: "type", value: "channel"),
+            ]
+        )
+        return results.compactMap { $0.toChannel(baseURL: baseURL) }
+    }
+
     func suggestions(_ query: String) async throws -> [String] {
         guard !query.isEmpty else { return [] }
         let result: IVSuggestions = try await get(
@@ -306,6 +318,24 @@ private struct IVFormatStream: Decodable {
     let url: String?
     let container: String?
     let resolution: String?
+}
+
+/// A channel result from `/api/v1/search?type=channel`.
+private struct IVChannelResult: Decodable {
+    let author: String?
+    let authorId: String?
+    let authorThumbnails: [IVThumbnail]?
+    let subCount: Int?
+
+    func toChannel(baseURL: URL) -> Channel? {
+        guard let authorId, let author, !authorId.isEmpty else { return nil }
+        return Channel(
+            id: authorId,
+            name: author,
+            thumbnailURL: authorThumbnails?.bestVideoThumbnail(baseURL: baseURL),
+            subCountText: subCount.map { Video.abbreviate($0) + " subscribers" }
+        )
+    }
 }
 
 private struct IVCaption: Decodable {

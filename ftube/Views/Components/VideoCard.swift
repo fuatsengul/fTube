@@ -1,9 +1,11 @@
 import SwiftUI
 
 /// A focusable poster-style video card, in the spirit of Swiftfin's item cards.
-/// Tap plays the video; long-press opens a context menu (Save / Remove).
+/// Tap plays the video; long-press opens a context menu (Save, go to channel, approve for kids).
 struct VideoCard: View {
     @EnvironmentObject private var library: Library
+    @EnvironmentObject private var profiles: ProfileStore
+    @EnvironmentObject private var coordinator: PlaybackCoordinator
     let video: Video
     var width: CGFloat = 400
     let action: () -> Void
@@ -58,6 +60,27 @@ struct VideoCard: View {
                     Label("Remove from Saved", systemImage: "bookmark.slash")
                 } else {
                     Label("Save", systemImage: "bookmark")
+                }
+            }
+
+            if !video.authorID.isEmpty {
+                Button {
+                    coordinator.openChannel(id: video.authorID, name: video.author)
+                } label: {
+                    Label("Go to \(video.author)", systemImage: "person.2")
+                }
+
+                // Adults can add this video's channel to the kids allowlist on the spot.
+                if profiles.current?.isChild == false {
+                    let channel = Channel(id: video.authorID, name: video.author,
+                                          thumbnailURL: video.authorThumbnailURL)
+                    let approved = profiles.approvedChannels.contains { $0.id == video.authorID }
+                    Button {
+                        if approved { profiles.removeApproved(channel) } else { profiles.approve(channel: channel) }
+                    } label: {
+                        Label(approved ? "Remove from Kids" : "Approve for Kids",
+                              systemImage: approved ? "figure.child.circle" : "figure.child")
+                    }
                 }
             }
         }
