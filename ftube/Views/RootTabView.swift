@@ -16,27 +16,47 @@ struct PlaybackSession: Identifiable {
     let video: Video
 }
 
-/// Swiftfin-style top tab bar: Home, Search, History, Saved, Options.
+/// Swiftfin-style top tab bar. Adults get the full set; kids profiles get a reduced set with
+/// no Options (and no Search unless a parent enables it), plus a Switch-Profile tab.
 struct RootTabView: View {
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var profiles: ProfileStore
     @StateObject private var coordinator = PlaybackCoordinator()
+
+    private var isChild: Bool { profiles.current?.isChild ?? false }
 
     var body: some View {
         TabView {
             HomeView()
                 .tabItem { Label("Home", systemImage: "house.fill") }
 
-            SearchView()
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }
+            if isChild {
+                // Browsable channel tiles are the main way kids explore without typing.
+                ChannelsView()
+                    .tabItem { Label("Channels", systemImage: "person.2.fill") }
+            }
 
-            HistoryView()
-                .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
+            if !isChild || profiles.childSearchEnabled {
+                SearchView()
+                    .tabItem { Label("Search", systemImage: "magnifyingglass") }
+            }
+
+            // Kids don't get a History tab — Home already leads with "Watch Again".
+            if !isChild {
+                HistoryView()
+                    .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
+            }
 
             SavedView()
                 .tabItem { Label("Saved", systemImage: "bookmark.fill") }
 
-            OptionsView()
-                .tabItem { Label("Options", systemImage: "gearshape.fill") }
+            if isChild {
+                SwitchProfileView()
+                    .tabItem { Label("Profile", systemImage: "person.crop.circle") }
+            } else {
+                OptionsView()
+                    .tabItem { Label("Options", systemImage: "gearshape.fill") }
+            }
         }
         .environmentObject(coordinator)
         .fullScreenCover(item: $coordinator.session) { session in

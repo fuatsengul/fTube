@@ -2,7 +2,11 @@ import SwiftUI
 
 struct SearchView: View {
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var profiles: ProfileStore
     @EnvironmentObject private var coordinator: PlaybackCoordinator
+
+    /// On a kids profile, results are restricted to the channels a parent approved.
+    private var isChild: Bool { profiles.current?.isChild ?? false }
 
     @State private var query = ""
     @State private var results: [Video] = []
@@ -61,7 +65,11 @@ struct SearchView: View {
                 StatusView(
                     systemImage: "magnifyingglass",
                     title: query.isEmpty ? "Search for videos" : "No results",
-                    message: query.isEmpty ? "Type to find videos — no ads, no tracking." : nil
+                    message: query.isEmpty
+                        ? (isChild
+                            ? "Find videos from your channels."
+                            : "Type to find videos — no ads, no tracking.")
+                        : (isChild ? "Try another word — you can only find videos from your channels." : nil)
                 )
             }
         } else {
@@ -106,7 +114,13 @@ struct SearchView: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let found = try await api.search(text)
+            let found: [Video]
+            if isChild {
+                // Kids: only ever search inside the approved channels.
+                found = try await api.search(text, withinChannels: profiles.approvedChannels.map(\.id))
+            } else {
+                found = try await api.search(text)
+            }
             if !Task.isCancelled { results = found }
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription }

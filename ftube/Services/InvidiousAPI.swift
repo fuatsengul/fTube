@@ -68,6 +68,34 @@ struct InvidiousAPI {
         return page.videos.map { $0.toVideo(baseURL: baseURL) }
     }
 
+    /// Searches inside a single channel. Used for kids profiles, where results must never
+    /// leave the set of channels a parent approved.
+    func channelSearch(channelID: String, query: String) async throws -> [Video] {
+        let results: [IVSearchItem] = try await get(
+            "/api/v1/channels/\(channelID)/search",
+            query: [URLQueryItem(name: "q", value: query)]
+        )
+        return results.compactMap { $0.video?.toVideo(baseURL: baseURL) }
+    }
+
+    /// Fans a query out across several channels and merges the results.
+    func search(_ query: String, withinChannels channelIDs: [String]) async throws -> [Video] {
+        guard !channelIDs.isEmpty else { return [] }
+        var merged: [Video] = []
+        var seen = Set<String>()
+        try await withThrowingTaskGroup(of: [Video].self) { group in
+            for id in channelIDs {
+                group.addTask { (try? await channelSearch(channelID: id, query: query)) ?? [] }
+            }
+            for try await videos in group {
+                for video in videos where seen.insert(video.id).inserted {
+                    merged.append(video)
+                }
+            }
+        }
+        return merged
+    }
+
     // MARK: - Transport
 
     private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {

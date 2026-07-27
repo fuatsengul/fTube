@@ -2,8 +2,10 @@ import SwiftUI
 
 struct OptionsView: View {
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var profiles: ProfileStore
     @State private var serverDraft = ""
     @State private var connectionState: ConnectionState = .unknown
+    @State private var showParental = false
 
     enum ConnectionState: Equatable {
         case unknown, checking, ok(String), failed(String)
@@ -12,6 +14,36 @@ struct OptionsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Profile") {
+                    if let profile = profiles.current {
+                        HStack(spacing: 18) {
+                            Circle()
+                                .fill(profile.color)
+                                .frame(width: 54, height: 54)
+                                .overlay(
+                                    Image(systemName: profile.symbol)
+                                        .font(.system(size: 24))
+                                        .foregroundStyle(.white)
+                                )
+                            VStack(alignment: .leading) {
+                                Text(profile.name).font(.headline)
+                                Text(profile.isChild ? "Kids profile" : "Adult profile")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    Button {
+                        profiles.signOut()
+                    } label: {
+                        Label("Switch Profile", systemImage: "arrow.left.arrow.right")
+                    }
+                    Button {
+                        showParental = true
+                    } label: {
+                        Label("Parental Controls", systemImage: "lock.shield")
+                    }
+                }
+
                 Section("Invidious Server") {
                     TextField("https://invidious.example.com", text: $serverDraft)
                         .textContentType(.URL)
@@ -62,6 +94,7 @@ struct OptionsView: View {
             .navigationTitle("Options")
         }
         .onAppear { serverDraft = settings.serverURLString }
+        .sheet(isPresented: $showParental) { ParentalControlsView() }
     }
 
     @ViewBuilder

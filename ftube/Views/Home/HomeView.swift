@@ -3,6 +3,7 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var library: Library
+    @EnvironmentObject private var profiles: ProfileStore
     @EnvironmentObject private var coordinator: PlaybackCoordinator
 
     @State private var sections: [HomeSection] = []
@@ -32,19 +33,30 @@ struct HomeView: View {
     }
 
     private var reloadKey: String {
-        "\(settings.serverURLString)|\(library.history.first?.id ?? "none")|\(library.history.count)"
+        let profileID = profiles.current?.id.uuidString ?? "none"
+        let approved = profiles.approvedChannels.count
+        return "\(settings.serverURLString)|\(profileID)|\(approved)|\(library.history.first?.id ?? "none")|\(library.history.count)"
     }
 
+    @ViewBuilder
     private var emptyPlaceholder: some View {
-        VStack(spacing: 30) {
-            FTubeLogo(height: 70)
-            Text("Search for a video and play it. Your Home fills up with recommendations based on what you watch.")
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 820)
+        if profiles.current?.isChild == true {
+            StatusView(
+                systemImage: "figure.child",
+                title: "Nothing here yet",
+                message: "A grown-up can add channels in Options → Parental Controls, and they'll show up here."
+            )
+        } else {
+            VStack(spacing: 30) {
+                FTubeLogo(height: 70)
+                Text("Search for a video and play it. Your Home fills up with recommendations based on what you watch.")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 820)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var content: some View {
@@ -69,6 +81,12 @@ struct HomeView: View {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
+
+        // Kids profiles browse only the channels a parent approved.
+        if profiles.current?.isChild == true {
+            sections = await loadChildHome(api: api)
+            return
+        }
 
         var built: [HomeSection] = []
         let watchedIDs = Set(library.history.map(\.id))
@@ -124,6 +142,25 @@ struct HomeView: View {
         }
 
         sections = built
+    }
+
+    /// Kids Home: their own recent watches plus the latest from each approved channel.
+    private func loadChildHome(api: InvidiousAPI) async -> [HomeSection] {
+        var built: [HomeSection] = []
+        let approved = profiles.approvedChannels
+        let approvedIDs = Set(approved.map(\.id))
+
+        // Only replay history that still comes from an approved channel.
+        let safeHistory = library.history.filter { approvedIDs.contains($0.authorID) }
+        if !safeHistory.isEmpty {
+            built.append(HomeSection(title: "Watch Again", videos: Array(safeHistory.prefix(12))))
+        }
+        for channel in approved {
+            if let videos = try? await api.channelVideos(id: channel.id), !videos.isEmpty {
+                built.append(HomeSection(title: channel.name, videos: Array(videos.prefix(16))))
+            }
+        }
+        return built
     }
 
     private func shortTitle(_ title: String) -> String {
