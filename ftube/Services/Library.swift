@@ -11,6 +11,9 @@ import Combine
 final class Library: ObservableObject {
     @Published private(set) var history: [Video] = []
     @Published private(set) var saved: [Video] = []
+    /// Channels this profile follows. Followed channels drive the Channels tab and the
+    /// "From <channel>" rows on Home.
+    @Published private(set) var followed: [Channel] = []
 
     /// The profile these lists belong to.
     private(set) var profileID: UUID?
@@ -22,9 +25,11 @@ final class Library: ObservableObject {
 
     private static func historyKey(_ id: UUID) -> String { "ftube.history.\(id.uuidString)" }
     private static func savedKey(_ id: UUID) -> String { "ftube.saved.\(id.uuidString)" }
+    private static func followedKey(_ id: UUID) -> String { "ftube.followed.\(id.uuidString)" }
 
     private var historyKey: String? { profileID.map(Self.historyKey) }
     private var savedKey: String? { profileID.map(Self.savedKey) }
+    private var followedKey: String? { profileID.map(Self.followedKey) }
 
     init(profileID: UUID? = nil) {
         load(profile: profileID)
@@ -36,10 +41,34 @@ final class Library: ObservableObject {
         guard let id else {
             history = []
             saved = []
+            followed = []
             return
         }
         history = load(Self.historyKey(id))
         saved = load(Self.savedKey(id))
+        followed = loadChannels(Self.followedKey(id))
+    }
+
+    // MARK: - Following
+
+    func isFollowing(channelID: String) -> Bool {
+        followed.contains { $0.id == channelID }
+    }
+
+    func follow(_ channel: Channel) {
+        guard let followedKey, !isFollowing(channelID: channel.id) else { return }
+        followed.insert(channel, at: 0)
+        persistChannels(followed, key: followedKey)
+    }
+
+    func unfollow(channelID: String) {
+        guard let followedKey else { return }
+        followed.removeAll { $0.id == channelID }
+        persistChannels(followed, key: followedKey)
+    }
+
+    func toggleFollow(_ channel: Channel) {
+        isFollowing(channelID: channel.id) ? unfollow(channelID: channel.id) : follow(channel)
     }
 
     // MARK: - History
@@ -93,6 +122,17 @@ final class Library: ObservableObject {
     static func eraseData(for profileID: UUID) {
         UserDefaults.standard.removeObject(forKey: historyKey(profileID))
         UserDefaults.standard.removeObject(forKey: savedKey(profileID))
+        UserDefaults.standard.removeObject(forKey: followedKey(profileID))
+    }
+
+    private func loadChannels(_ key: String) -> [Channel] {
+        guard let data = defaults.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([Channel].self, from: data)) ?? []
+    }
+
+    private func persistChannels(_ channels: [Channel], key: String) {
+        guard let data = try? JSONEncoder().encode(channels) else { return }
+        defaults.set(data, forKey: key)
     }
 
     private func persistHistory() {

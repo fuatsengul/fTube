@@ -64,16 +64,27 @@ struct VideoCard: View {
             }
 
             if !video.authorID.isEmpty {
+                let channel = Channel(id: video.authorID, name: video.author,
+                                      thumbnailURL: video.authorThumbnailURL)
+
                 Button {
                     coordinator.openChannel(id: video.authorID, name: video.author)
                 } label: {
                     Label("Go to \(video.author)", systemImage: "person.2")
                 }
 
+                if profiles.current?.isChild == false {
+                    let following = library.isFollowing(channelID: video.authorID)
+                    Button {
+                        library.toggleFollow(channel)
+                    } label: {
+                        Label(following ? "Unfollow \(video.author)" : "Follow \(video.author)",
+                              systemImage: following ? "person.badge.minus" : "person.badge.plus")
+                    }
+                }
+
                 // Adults can add this video's channel to the kids allowlist on the spot.
                 if profiles.current?.isChild == false {
-                    let channel = Channel(id: video.authorID, name: video.author,
-                                          thumbnailURL: video.authorThumbnailURL)
                     let approved = profiles.approvedChannels.contains { $0.id == video.authorID }
                     Button {
                         if approved { profiles.removeApproved(channel) } else { profiles.approve(channel: channel) }

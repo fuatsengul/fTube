@@ -35,7 +35,7 @@ struct HomeView: View {
     private var reloadKey: String {
         let profileID = profiles.current?.id.uuidString ?? "none"
         let approved = profiles.approvedChannels.count
-        return "\(settings.serverURLString)|\(profileID)|\(approved)|\(library.history.first?.id ?? "none")|\(library.history.count)"
+        return "\(settings.serverURLString)|\(profileID)|\(approved)|\(library.followed.count)|\(library.history.first?.id ?? "none")|\(library.history.count)"
     }
 
     @ViewBuilder
@@ -134,8 +134,9 @@ struct HomeView: View {
             }
         }
 
-        // 4) Latest from channels you watch.
-        for channel in library.watchedChannels.prefix(4) {
+        // 4) Latest from channels you follow (falling back to what you've watched).
+        let sourceChannels = library.followed.isEmpty ? library.watchedChannels : library.followed
+        for channel in sourceChannels.prefix(4) {
             if let videos = try? await api.channelVideos(id: channel.id), !videos.isEmpty {
                 built.append(HomeSection(title: "From \(channel.name)", videos: Array(videos.prefix(16))))
             }
