@@ -10,16 +10,9 @@ struct ChannelsView: View {
 
     private var isChild: Bool { profiles.current?.isChild ?? false }
 
-    /// Channels the profile follows (kids: the approved list, which they can't change).
-    private var following: [Channel] {
+    /// Only followed channels — kids see the parent-approved list instead.
+    private var channels: [Channel] {
         isChild ? profiles.approvedChannels : library.followed
-    }
-
-    /// Watched-but-not-followed channels, offered as suggestions to follow.
-    private var suggestions: [Channel] {
-        guard !isChild else { return [] }
-        let followedIDs = Set(library.followed.map(\.id))
-        return library.watchedChannels.filter { !followedIDs.contains($0.id) }
     }
 
     private let columns = [GridItem(.adaptive(minimum: 300, maximum: 360), spacing: 50)]
@@ -27,7 +20,7 @@ struct ChannelsView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScreenHeader("Channels")
-            if following.isEmpty && suggestions.isEmpty {
+            if channels.isEmpty {
                 StatusView(
                     systemImage: "person.2",
                     title: "No channels yet",
@@ -37,33 +30,17 @@ struct ChannelsView: View {
                 )
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 44) {
-                        if !following.isEmpty {
-                            section(isChild ? "Your Channels" : "Following", channels: following)
-                        }
-                        if !suggestions.isEmpty {
-                            section("From Your History", channels: suggestions)
+                    LazyVGrid(columns: columns, spacing: 50) {
+                        ForEach(channels) { channel in
+                            ChannelTile(channel: channel, showsFollowState: !isChild) {
+                                coordinator.openChannel(id: channel.id, name: channel.name)
+                            }
                         }
                     }
+                    .padding(.horizontal, screenMargin)
                     .padding(.vertical, 40)
                 }
             }
-        }
-    }
-
-    private func section(_ title: String, channels: [Channel]) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(title)
-                .font(.title2.weight(.semibold))
-                .padding(.horizontal, screenMargin)
-            LazyVGrid(columns: columns, spacing: 50) {
-                ForEach(channels) { channel in
-                    ChannelTile(channel: channel, showsFollowState: !isChild) {
-                        coordinator.openChannel(id: channel.id, name: channel.name)
-                    }
-                }
-            }
-            .padding(.horizontal, screenMargin)
         }
     }
 }

@@ -54,10 +54,8 @@ struct RootTabView: View {
             SavedView()
                 .tabItem { Label("Saved", systemImage: "bookmark.fill") }
 
-            if isChild {
-                SwitchProfileView()
-                    .tabItem { Label("Profile", systemImage: "person.crop.circle") }
-            } else {
+            // Kids have no Options tab; they switch profiles with the corner button.
+            if !isChild {
                 OptionsView()
                     .tabItem { Label("Options", systemImage: "gearshape.fill") }
             }

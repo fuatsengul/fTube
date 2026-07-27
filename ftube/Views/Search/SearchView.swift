@@ -8,6 +8,10 @@ struct SearchView: View {
     /// On a kids profile, results are restricted to the channels a parent approved.
     private var isChild: Bool { profiles.current?.isChild ?? false }
 
+    /// Four cards across, inside the standard screen margins.
+    private static let gridSpacing: CGFloat = 46
+    private static let cardWidth: CGFloat = 400
+
     @State private var query = ""
     @State private var results: [Video] = []
     @State private var isLoading = false
@@ -82,10 +86,11 @@ struct SearchView: View {
                 }
             }
         } else {
-            let columns = [GridItem(.adaptive(minimum: 420, maximum: 520), spacing: 60)]
-            LazyVGrid(columns: columns, spacing: 60) {
+            // Fixed four-across grid.
+            let columns = Array(repeating: GridItem(.fixed(Self.cardWidth), spacing: Self.gridSpacing), count: 4)
+            LazyVGrid(columns: columns, spacing: 50) {
                 ForEach(results) { video in
-                    VideoCard(video: video, width: 420) { coordinator.play(video) }
+                    VideoCard(video: video, width: Self.cardWidth) { coordinator.play(video) }
                 }
             }
             .padding(.horizontal, screenMargin)
