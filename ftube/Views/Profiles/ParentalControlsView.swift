@@ -7,6 +7,7 @@ struct ParentalControlsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var profiles: ProfileStore
     @EnvironmentObject private var library: Library
+    @EnvironmentObject private var screenTime: ScreenTime
     @Environment(\.dismiss) private var dismiss
 
     @State private var settingPIN = false
@@ -92,6 +93,27 @@ struct ParentalControlsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("Daily Screen Time") {
+                    if childProfiles.isEmpty {
+                        Text("No kids profiles yet.").foregroundStyle(.secondary)
+                    }
+                    ForEach(childProfiles) { profile in
+                        Picker(profile.name, selection: limitBinding(for: profile)) {
+                            ForEach(ScreenTime.limitChoices, id: \.self) { minutes in
+                                Text(minutes == 0 ? "Unlimited" : "\(minutes) min").tag(minutes)
+                            }
+                        }
+                        Button {
+                            screenTime.resetToday(for: profile.id)
+                        } label: {
+                            Label("Give \(profile.name) a fresh day", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    Text("The countdown only runs while a video is actually playing — browsing, pausing or walking away costs nothing. It resets each day.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("Kids Profiles") {
                     Toggle(isOn: $profiles.childSearchEnabled) {
                         VStack(alignment: .leading) {
@@ -149,6 +171,18 @@ struct ParentalControlsView: View {
     }
 
     // MARK: - Data
+
+    private var childProfiles: [Profile] {
+        profiles.profiles.filter(\.isChild)
+    }
+
+    /// Reads/writes the per-profile daily limit through the ScreenTime store.
+    private func limitBinding(for profile: Profile) -> Binding<Int> {
+        Binding(
+            get: { screenTime.limit(for: profile.id) },
+            set: { screenTime.setLimit($0, for: profile.id) }
+        )
+    }
 
     private func isApproved(_ channel: Channel) -> Bool {
         profiles.approvedChannels.contains { $0.id == channel.id }

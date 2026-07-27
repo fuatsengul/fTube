@@ -65,8 +65,11 @@ struct RootTabView: View {
         // One persistent profile button in the top-right corner, across every tab. Sitting on
         // the tab-bar row keeps it reachable: press right from the last tab.
         .overlay(alignment: .topTrailing) {
-            ProfileMenu(diameter: 62)
-                .padding(.trailing, 60)
+            HStack(spacing: 20) {
+                ScreenTimePill()      // kids only; hides itself when no limit is set
+                ProfileMenu(diameter: 62)
+            }
+            .padding(.trailing, 60)
         }
         .environmentObject(coordinator)
         .fullScreenCover(item: $coordinator.session) { session in

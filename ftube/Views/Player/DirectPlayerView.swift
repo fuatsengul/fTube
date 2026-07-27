@@ -8,9 +8,11 @@ struct DirectPlayerView: View {
 
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var library: Library
+    @EnvironmentObject private var screenTime: ScreenTime
     @Environment(\.dismiss) private var dismiss
 
     @State private var phase: Phase = .loading
+    @State private var outOfTime = false
 
     enum Phase {
         case loading
@@ -21,19 +23,45 @@ struct DirectPlayerView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            switch phase {
-            case .loading:
-                StatusView(systemImage: "play.rectangle", title: "Loading \(video.title)…", isLoading: true)
-            case let .failed(message):
-                StatusView(systemImage: "exclamationmark.triangle", title: "Can’t play video", message: message)
-            case let .ready(source, detailedVideo, qualities, captions):
-                MPVPlayerScreen(source: source, title: detailedVideo.title, qualities: qualities, captions: captions) {
-                    dismiss()
+
+            if outOfTime {
+                // Budget spent — the animals have gone to sleep.
+                SleepingAnimalView { dismiss() }
+            } else {
+                switch phase {
+                case .loading:
+                    StatusView(systemImage: "play.rectangle", title: "Loading \(video.title)…", isLoading: true)
+                case let .failed(message):
+                    StatusView(systemImage: "exclamationmark.triangle", title: "Can’t play video", message: message)
+                case let .ready(source, detailedVideo, qualities, captions):
+                    MPVPlayerScreen(
+                        source: source,
+                        title: detailedVideo.title,
+                        qualities: qualities,
+                        captions: captions,
+                        onPlaybackTick: { seconds in
+                            screenTime.addPlaybackTime(seconds)
+                            if screenTime.isExhausted {
+                                outOfTime = true
+                                return true
+                            }
+                            return false
+                        }
+                    ) {
+                        dismiss()
+                    }
+                    .onAppear { library.recordWatch(detailedVideo) }
                 }
-                .onAppear { library.recordWatch(detailedVideo) }
             }
         }
-        .task { await resolve() }
+        .task {
+            // Don't even start if today's budget is already spent.
+            if screenTime.isExhausted {
+                outOfTime = true
+                return
+            }
+            await resolve()
+        }
     }
 
     private func resolve() async {

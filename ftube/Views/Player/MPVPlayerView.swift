@@ -50,6 +50,10 @@ struct MPVPlayerScreen: View {
     var captions: [Caption] = []
     let onExit: () -> Void
 
+    /// Called on each tick while video is actually playing (drives kids' screen-time budget).
+    /// Return `true` when the budget has run out, and playback stops.
+    var onPlaybackTick: ((Double) -> Bool)?
+
     @StateObject private var holder = MPVHolder()
     @FocusState private var focus: PField?
 
@@ -71,11 +75,17 @@ struct MPVPlayerScreen: View {
 
     private let ticker = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
-    init(source: MPVSource, title: String, qualities: [PlayerQuality] = [], captions: [Caption] = [], onExit: @escaping () -> Void) {
+    init(source: MPVSource,
+         title: String,
+         qualities: [PlayerQuality] = [],
+         captions: [Caption] = [],
+         onPlaybackTick: ((Double) -> Bool)? = nil,
+         onExit: @escaping () -> Void) {
         self.source = source
         self.title = title
         self.qualities = qualities
         self.captions = captions
+        self.onPlaybackTick = onPlaybackTick
         self.onExit = onExit
         _currentQuality = State(initialValue: source.label)
     }
@@ -298,6 +308,15 @@ struct MPVPlayerScreen: View {
         duration = c.duration
         isPaused = c.isPaused
         c.setPanEnabled(scrubMode) // swipe only scrubs while unlocked
+
+        // Screen-time only accrues while video is genuinely playing — not paused, not
+        // buffering, not scrubbing, and not sitting in a menu.
+        if !isPaused && !buffering && !scrubMode && popup == nil {
+            if onPlaybackTick?(0.5) == true {
+                c.pause()
+                isPaused = true
+            }
+        }
     }
 
     private func togglePause() {
