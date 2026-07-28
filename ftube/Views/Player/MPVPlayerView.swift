@@ -386,10 +386,13 @@ struct MPVPlayerScreen: View {
                 c.pause()
                 isPaused = true
             }
-            // Checkpoint the position every few seconds so a crash or power-off still resumes.
-            if !isLive, Date().timeIntervalSince(lastProgressSave) > 5 {
+            // Checkpoint the position every few seconds so a crash or power-off still resumes,
+            // and re-assert the audio session — mpv can reconfigure it after startup, which
+            // drops us as the system's Now Playing app.
+            if Date().timeIntervalSince(lastProgressSave) > 5 {
                 lastProgressSave = Date()
-                onProgress?(currentTime, duration)
+                if !isLive { onProgress?(currentTime, duration) }
+                NowPlaying.shared.activateAudioSession()
             }
         }
     }
