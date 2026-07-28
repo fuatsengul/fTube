@@ -114,8 +114,7 @@ struct MPVPlayerScreen: View {
             MPVContainer(source: source, holder: holder,
                          onBuffering: { buffering = $0 },
                          onEnd: onExit,
-                         onPan: handlePan,
-                         onSurfaceTap: handleSurfaceTap)
+                         onPan: handlePan)
                 .ignoresSafeArea()
 
             if buffering && !scrubMode { ProgressView().scaleEffect(1.6).tint(.white) }
@@ -124,15 +123,16 @@ struct MPVPlayerScreen: View {
             if controlsVisible {
                 controlBar
             } else {
-                // Controls hidden: left/right seek directly; anything else reveals controls.
+                // Controls hidden: side taps skip (tvOS reports them as left/right moves);
+                // anything else reveals the controls.
                 Color.clear
                     .contentShape(Rectangle())
                     .focusable()
                     .focused($focus, equals: .surface)
                     .onMoveCommand { d in
                         switch d {
-                        case .left where !isLive: seek(-1)
-                        case .right where !isLive: seek(1)
+                        case .left where !isLive: handleSideTap(-1)
+                        case .right where !isLive: handleSideTap(1)
                         default: showControls()
                         }
                     }
@@ -343,13 +343,11 @@ struct MPVPlayerScreen: View {
 
     /// With the controls hidden, a double tap on one side of the remote's touch surface jumps
     /// 10s that way; continuing to tap escalates the jump to 30, 60 then 120.
-    private func handleSurfaceTap(_ normalizedX: CGFloat) {
-        // Only when the controls are out of the way, and only for seekable video.
+    ///
+    /// tvOS delivers side taps as left/right move commands, so that's what drives this — the
+    /// controls deliberately stay hidden while skipping.
+    private func handleSideTap(_ side: Int) {
         guard !controlsVisible, popup == nil, !scrubMode, duration > 0 else { return }
-
-        // Ignore the middle of the surface so ordinary touches don't seek.
-        let side: Int
-        if normalizedX < 0.4 { side = -1 } else if normalizedX > 0.6 { side = 1 } else { return }
 
         let now = Date()
         let continues = side == tapSide && now.timeIntervalSince(lastTapAt) <= Self.tapBurstWindow
@@ -551,7 +549,6 @@ private struct MPVContainer: UIViewControllerRepresentable {
     let onBuffering: (Bool) -> Void
     let onEnd: () -> Void
     let onPan: (ScrubPhase, CGFloat, CGFloat) -> Void
-    let onSurfaceTap: (CGFloat) -> Void
 
     func makeUIViewController(context: Context) -> MPVMetalViewController {
         let vc = MPVMetalViewController()
@@ -561,7 +558,6 @@ private struct MPVContainer: UIViewControllerRepresentable {
         vc.onFileLoaded = { onBuffering(false) }
         vc.onEndFile = onEnd
         vc.onPan = onPan
-        vc.onSurfaceTap = onSurfaceTap
         holder.controller = vc
         FTLog("mpv loading \(source.label): \(source.videoURL.absoluteString.prefix(80))" + (source.audioURL != nil ? " (+audio)" : ""))
         return vc
