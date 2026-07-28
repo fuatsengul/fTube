@@ -8,23 +8,28 @@ struct SearchView: View {
     /// On a kids profile, results are restricted to the channels a parent approved.
     private var isChild: Bool { profiles.current?.isChild ?? false }
 
-    /// Four cards across, inside the standard screen margins.
-    private static let gridSpacing: CGFloat = 46
-    private static let cardWidth: CGFloat = 400
+    /// tvOS puts the grid keyboard down the left of the search screen, so the results have to
+    /// start clear of it. Three cards fit comfortably in what's left.
+    private static let keyboardInset: CGFloat = 780
+    private static let gridSpacing: CGFloat = 40
+    private static let cardWidth: CGFloat = 320
 
     @State private var query = ""
     @State private var results: [Video] = []
-    @State private var isLoading = false
+    @State private var isSearching = false
     @State private var errorMessage: String?
     @State private var searchTask: Task<Void, Never>?
-    @FocusState private var searchFieldFocused: Bool
+    /// The query the current `results` belong to, so stale responses can't overwrite newer ones.
+    @State private var resultsQuery = ""
 
     var body: some View {
         // tvOS's native search: the system keyboard (grid or linear, per the viewer's setting)
-        // with results laid out beside it — the same shape as Apple's own Search app.
+        // with results beside it — the same shape as Apple's own Search app.
         NavigationStack {
             ScrollView {
                 resultsArea
+                    .padding(.leading, Self.keyboardInset)
+                    .padding(.trailing, screenMargin)
             }
             .scrollClipDisabled()
             .searchable(text: $query, placement: .automatic, prompt: "Search videos")
@@ -34,60 +39,69 @@ struct SearchView: View {
 
     @ViewBuilder
     private var resultsArea: some View {
-        if isLoading {
-            statusRow { StatusView(systemImage: "magnifyingglass", title: "Searching…", isLoading: true) }
-        } else if let errorMessage {
-            statusRow { StatusView(systemImage: "wifi.exclamationmark", title: "Search failed", message: errorMessage) }
-        } else if results.isEmpty {
-            statusRow {
-                if isChild && profiles.approvedChannels.isEmpty {
-                    // Nothing can ever match until a parent approves a channel — say so.
-                    StatusView(
-                        systemImage: "figure.child",
-                        title: "No channels yet",
-                        message: "A grown-up needs to approve some channels first, in Options → Parental Controls."
-                    )
-                } else {
-                    StatusView(
-                        systemImage: "magnifyingglass",
-                        title: query.isEmpty ? "Search for videos" : "No results",
-                        message: query.isEmpty
-                            ? (isChild
-                                ? "Find videos from your \(profiles.approvedChannels.count) channels."
-                                : "Type to find videos — no ads, no tracking.")
-                            : (isChild ? "Try another word — search only looks in your channels." : nil)
-                    )
-                }
-            }
-        } else {
-            // Compact five-across grid: small enough that rows clear the system keyboard.
-            let columns = Array(repeating: GridItem(.fixed(Self.cardWidth), spacing: Self.gridSpacing), count: 5)
-            LazyVGrid(columns: columns, spacing: 34) {
+        // Results stay on screen while a new search runs — swapping them for a spinner on every
+        // keystroke made the whole layout thrash (and the field drop characters).
+        if !results.isEmpty {
+            let columns = Array(repeating: GridItem(.fixed(Self.cardWidth), spacing: Self.gridSpacing), count: 3)
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 34) {
                 ForEach(results) { video in
                     VideoCard(video: video, width: Self.cardWidth) { coordinator.play(video) }
                 }
             }
-            .padding(.horizontal, screenMargin)
-            .padding(.top, 30)
+            .padding(.top, 24)
             .padding(.bottom, 50)
+            .opacity(isSearching ? 0.55 : 1)
+            .animation(.easeOut(duration: 0.15), value: isSearching)
+        } else {
+            emptyState
+                .frame(maxWidth: .infinity, minHeight: 420)
         }
     }
 
-    // Fixed height so status views sit sensibly inside the scroll view.
-    private func statusRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content().frame(height: 560)
+    @ViewBuilder
+    private var emptyState: some View {
+        if isSearching {
+            VStack(spacing: 16) {
+                ProgressView().scaleEffect(1.3)
+                Text("Searching…").foregroundStyle(.secondary)
+            }
+        } else if let errorMessage {
+            StatusView(systemImage: "wifi.exclamationmark", title: "Search failed", message: errorMessage)
+        } else if isChild && profiles.approvedChannels.isEmpty {
+            StatusView(
+                systemImage: "figure.child",
+                title: "No channels yet",
+                message: "A grown-up needs to approve some channels first, in Options → Parental Controls."
+            )
+        } else {
+            StatusView(
+                systemImage: "magnifyingglass",
+                title: query.isEmpty ? "Search for videos" : "No results",
+                message: query.isEmpty
+                    ? (isChild
+                        ? "Find videos from your \(profiles.approvedChannels.count) channels."
+                        : "Type to find videos — no ads, no tracking.")
+                    : (isChild ? "Try another word — search only looks in your channels." : nil)
+            )
+        }
     }
+
+    // MARK: - Searching
 
     private func scheduleSearch(_ text: String) {
         searchTask?.cancel()
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else {
             results = []
+            resultsQuery = ""
             errorMessage = nil
+            isSearching = false
             return
         }
         searchTask = Task {
-            try? await Task.sleep(nanoseconds: 500_000_000) // debounce
+            // Generous debounce: typing on a TV (or from the iPhone keyboard) arrives in
+            // bursts, and firing a search per keystroke made the screen flicker.
+            try? await Task.sleep(nanoseconds: 700_000_000)
             if Task.isCancelled { return }
             await runSearch(trimmed)
         }
@@ -98,9 +112,9 @@ struct SearchView: View {
             errorMessage = "Set an Invidious server in Options."
             return
         }
-        isLoading = true
+        isSearching = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if !Task.isCancelled { isSearching = false } }
         do {
             let found: [Video]
             if isChild {
@@ -109,9 +123,13 @@ struct SearchView: View {
             } else {
                 found = try await api.search(text)
             }
-            if !Task.isCancelled { results = found }
+            // Drop responses that arrived after the query moved on.
+            guard !Task.isCancelled, text == query.trimmingCharacters(in: .whitespaces) else { return }
+            results = found
+            resultsQuery = text
         } catch {
-            if !Task.isCancelled { errorMessage = error.localizedDescription }
+            guard !Task.isCancelled, !error.isCancellation else { return }
+            errorMessage = error.localizedDescription
         }
     }
 }
