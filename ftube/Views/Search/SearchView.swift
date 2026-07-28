@@ -8,9 +8,7 @@ struct SearchView: View {
     /// On a kids profile, results are restricted to the channels a parent approved.
     private var isChild: Bool { profiles.current?.isChild ?? false }
 
-    /// tvOS puts the grid keyboard down the left of the search screen, so the results have to
-    /// start clear of it. Three cards fit comfortably in what's left.
-    private static let keyboardInset: CGFloat = 780
+    /// Three cards across the area tvOS leaves beside the search keyboard.
     private static let gridSpacing: CGFloat = 40
     private static let cardWidth: CGFloat = 320
 
@@ -26,12 +24,13 @@ struct SearchView: View {
         // tvOS's native search: the system keyboard (grid or linear, per the viewer's setting)
         // with results beside it — the same shape as Apple's own Search app.
         NavigationStack {
+            // Plain, clipped ScrollView: tvOS insets searchable content beside the keyboard
+            // itself. Disabling scroll clipping here made results spill over the keyboard and
+            // off the right edge, and kept the layout churning while typing.
             ScrollView {
                 resultsArea
-                    .padding(.leading, Self.keyboardInset)
-                    .padding(.trailing, screenMargin)
+                    .padding(.horizontal, 40)
             }
-            .scrollClipDisabled()
             .searchable(text: $query, placement: .automatic, prompt: "Search videos")
             .onChange(of: query) { _, newValue in scheduleSearch(newValue) }
         }
@@ -42,7 +41,8 @@ struct SearchView: View {
         // Results stay on screen while a new search runs — swapping them for a spinner on every
         // keystroke made the whole layout thrash (and the field drop characters).
         if !results.isEmpty {
-            let columns = Array(repeating: GridItem(.fixed(Self.cardWidth), spacing: Self.gridSpacing), count: 3)
+            // Flexible columns so the grid fits whatever width tvOS leaves beside the keyboard.
+            let columns = Array(repeating: GridItem(.flexible(maximum: Self.cardWidth), spacing: Self.gridSpacing), count: 3)
             LazyVGrid(columns: columns, alignment: .leading, spacing: 34) {
                 ForEach(results) { video in
                     VideoCard(video: video, width: Self.cardWidth) { coordinator.play(video) }
@@ -99,9 +99,9 @@ struct SearchView: View {
             return
         }
         searchTask = Task {
-            // Generous debounce: typing on a TV (or from the iPhone keyboard) arrives in
-            // bursts, and firing a search per keystroke made the screen flicker.
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            // Only search once typing pauses. Firing mid-burst relaid the whole screen out,
+            // which on tvOS destabilises the focused search field.
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
             if Task.isCancelled { return }
             await runSearch(trimmed)
         }
