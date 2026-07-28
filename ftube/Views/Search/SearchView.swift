@@ -32,7 +32,13 @@ struct SearchView: View {
                     .padding(.horizontal, 40)
             }
             .searchable(text: $query, placement: .automatic, prompt: "Search videos")
-            .onChange(of: query) { _, newValue in scheduleSearch(newValue) }
+            // Search only when the query is submitted. Searching as you type rebuilt the view
+            // mid-keystroke, and tvOS then re-applied the older text to the keyboard — which
+            // is what erased characters typed from the iPhone Remote.
+            .onSubmit(of: .search) {
+                searchTask?.cancel()
+                searchTask = Task { await runSearch(query.trimmingCharacters(in: .whitespaces)) }
+            }
         }
     }
 
@@ -76,38 +82,25 @@ struct SearchView: View {
         } else {
             StatusView(
                 systemImage: "magnifyingglass",
-                title: query.isEmpty ? "Search for videos" : "No results",
-                message: query.isEmpty
+                title: resultsQuery.isEmpty ? "Search for videos" : "No results",
+                message: resultsQuery.isEmpty
                     ? (isChild
-                        ? "Find videos from your \(profiles.approvedChannels.count) channels."
-                        : "Type to find videos — no ads, no tracking.")
-                    : (isChild ? "Try another word — search only looks in your channels." : nil)
+                        ? "Type a word, then press Search on the keyboard to look through your \(profiles.approvedChannels.count) channels."
+                        : "Type a word, then press Search on the keyboard.")
+                    : (isChild ? "Nothing in your channels matches “\(resultsQuery)”." : "Nothing matches “\(resultsQuery)”.")
             )
         }
     }
 
     // MARK: - Searching
 
-    private func scheduleSearch(_ text: String) {
-        searchTask?.cancel()
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else {
+    private func runSearch(_ text: String) async {
+        guard !text.isEmpty else {
             results = []
             resultsQuery = ""
             errorMessage = nil
-            isSearching = false
             return
         }
-        searchTask = Task {
-            // Only search once typing pauses. Firing mid-burst relaid the whole screen out,
-            // which on tvOS destabilises the focused search field.
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            if Task.isCancelled { return }
-            await runSearch(trimmed)
-        }
-    }
-
-    private func runSearch(_ text: String) async {
         guard let api = settings.api else {
             errorMessage = "Set an Invidious server in Options."
             return
@@ -123,8 +116,7 @@ struct SearchView: View {
             } else {
                 found = try await api.search(text)
             }
-            // Drop responses that arrived after the query moved on.
-            guard !Task.isCancelled, text == query.trimmingCharacters(in: .whitespaces) else { return }
+            guard !Task.isCancelled else { return }
             results = found
             resultsQuery = text
         } catch {
