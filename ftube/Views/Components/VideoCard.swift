@@ -22,28 +22,41 @@ struct VideoCard: View {
 
                     if !video.durationText.isEmpty {
                         Text(video.durationText)
-                            .font(.caption2.weight(.semibold))
+                            .font(.system(size: width * 0.042, weight: .semibold))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(.black.opacity(0.75), in: Capsule())
                             .foregroundStyle(.white)
                             .padding(8)
                     }
+
+                    // How much of this video has been watched.
+                    if let fraction = library.watchedFraction(for: video) {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(.white.opacity(0.3))
+                                Rectangle().fill(Color.accentColor)
+                                    .frame(width: geo.size.width * fraction)
+                            }
+                        }
+                        .frame(width: width, height: 6)
+                        .clipShape(Capsule())
+                    }
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(video.title)
-                        .font(.headline)
+                        .font(.system(size: width * 0.062, weight: .semibold))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                     Text(video.author)
-                        .font(.subheadline)
+                        .font(.system(size: width * 0.05))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     let meta = [video.viewCountText, video.publishedDisplay].compactMap { $0 }
                     if !meta.isEmpty {
                         Text(meta.joined(separator: " · "))
-                            .font(.caption)
+                            .font(.system(size: width * 0.044))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }

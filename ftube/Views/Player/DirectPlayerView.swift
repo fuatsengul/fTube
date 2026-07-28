@@ -49,6 +49,9 @@ struct DirectPlayerView: View {
                                 return true
                             }
                             return false
+                        },
+                        onProgress: { seconds, total in
+                            library.saveResume(videoID: video.id, seconds: seconds, duration: total)
                         }
                     ) {
                         dismiss()
@@ -80,11 +83,13 @@ struct DirectPlayerView: View {
                 phase = .failed("No playable streams were found for this video.")
                 return
             }
-            // Start on the original-language audio when the video offers dubs.
-            if !detailedVideo.isLive, let original = audioTracks.first {
-                source = MPVSource(videoURL: source.videoURL, audioURL: original.url,
-                                   label: source.label, isLive: source.isLive)
-            }
+            // Start on the original-language audio when the video offers dubs, and pick up
+            // where this profile left off.
+            let resumeAt = detailedVideo.isLive ? 0 : (library.resumePosition(for: video.id) ?? 0)
+            let audioURL = detailedVideo.isLive ? source.audioURL : (audioTracks.first?.url ?? source.audioURL)
+            source = MPVSource(videoURL: source.videoURL, audioURL: audioURL,
+                               label: source.label, isLive: source.isLive, startAt: resumeAt)
+            if resumeAt > 0 { FTLog("resuming \(video.id) at \(Int(resumeAt))s") }
             // Put the video's original language first in the subtitle list too.
             let originalLanguage = audioTracks.first(where: \.isOriginal)?.languageCode ?? ""
             let orderedCaptions = Self.orderCaptions(captions, preferring: originalLanguage)

@@ -10,7 +10,6 @@ struct ParentalControlsView: View {
     @EnvironmentObject private var screenTime: ScreenTime
     @Environment(\.dismiss) private var dismiss
 
-    @State private var settingPIN = false
     @State private var query = ""
     @State private var found: [Channel] = []
     @State private var isSearching = false
@@ -77,18 +76,19 @@ struct ParentalControlsView: View {
                 }
 
                 // MARK: PIN
-                Section("Parental PIN") {
-                    if profiles.hasPIN {
-                        Label("PIN is set", systemImage: "lock.fill").foregroundStyle(.green)
-                        Button { settingPIN = true } label: { Label("Change PIN", systemImage: "pencil") }
-                        Button(role: .destructive) { profiles.pin = nil } label: {
-                            Label("Remove PIN", systemImage: "lock.open")
+                Section("PINs") {
+                    ForEach(profiles.profiles) { profile in
+                        HStack {
+                            Label(profile.name, systemImage: profile.isChild ? "figure.child" : "person.fill")
+                            Spacer()
+                            if profiles.hasPIN(profile) {
+                                Label("PIN set", systemImage: "lock.fill").foregroundStyle(.green)
+                            } else {
+                                Text("No PIN").foregroundStyle(.secondary)
+                            }
                         }
-                    } else {
-                        Label("No PIN set", systemImage: "lock.open").foregroundStyle(.secondary)
-                        Button { settingPIN = true } label: { Label("Set PIN", systemImage: "lock") }
                     }
-                    Text("Required to leave a kids profile and to manage profiles. Stored on this device only — a family convenience lock, not strong security.")
+                    Text("Each profile has its own PIN, set while editing it (profile picker → Manage Profiles). Give the adult profiles a PIN so a child can't switch into them. Stored on this device only — a family convenience lock, not strong security.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -126,12 +126,6 @@ struct ParentalControlsView: View {
                 }
             }
             .navigationTitle("Parental Controls")
-        }
-        .sheet(isPresented: $settingPIN) {
-            PINEntryView(title: "Set a 4-digit PIN", subtitle: "You'll need this to leave kids profiles.") { entered in
-                profiles.pin = entered
-                return true
-            }
         }
     }
 

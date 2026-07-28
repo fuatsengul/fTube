@@ -14,6 +14,8 @@ final class Library: ObservableObject {
     /// Channels this profile follows. Followed channels drive the Channels tab and the
     /// "From <channel>" rows on Home.
     @Published private(set) var followed: [Channel] = []
+    /// Playback position per video id, for "continue where you left off".
+    @Published private(set) var resumePositions: [String: Double] = [:]
 
     /// The profile these lists belong to.
     private(set) var profileID: UUID?
@@ -26,6 +28,7 @@ final class Library: ObservableObject {
     private static func historyKey(_ id: UUID) -> String { "ftube.history.\(id.uuidString)" }
     private static func savedKey(_ id: UUID) -> String { "ftube.saved.\(id.uuidString)" }
     private static func followedKey(_ id: UUID) -> String { "ftube.followed.\(id.uuidString)" }
+    private static func resumeKey(_ id: UUID) -> String { "ftube.resume.\(id.uuidString)" }
 
     private var historyKey: String? { profileID.map(Self.historyKey) }
     private var savedKey: String? { profileID.map(Self.savedKey) }
@@ -42,11 +45,54 @@ final class Library: ObservableObject {
             history = []
             saved = []
             followed = []
+            resumePositions = [:]
             return
         }
         history = load(Self.historyKey(id))
         saved = load(Self.savedKey(id))
         followed = loadChannels(Self.followedKey(id))
+        resumePositions = defaults.dictionary(forKey: Self.resumeKey(id)) as? [String: Double] ?? [:]
+    }
+
+    // MARK: - Resume ("continue where you left off")
+
+    /// Ignore the very start and the tail end — those aren't worth resuming.
+    private let resumeMinimum: Double = 20
+    private let resumeTailMargin: Double = 45
+
+    /// Where to pick a video up, if it's worth resuming.
+    func resumePosition(for videoID: String) -> Double? {
+        guard let seconds = resumePositions[videoID], seconds >= resumeMinimum else { return nil }
+        return seconds
+    }
+
+    /// Records progress; clears the entry once the video is effectively finished.
+    func saveResume(videoID: String, seconds: Double, duration: Double) {
+        guard let profileID, duration > 0 else { return }
+        if seconds < resumeMinimum || seconds > duration - resumeTailMargin {
+            guard resumePositions[videoID] != nil else { return }
+            resumePositions.removeValue(forKey: videoID)
+        } else {
+            resumePositions[videoID] = seconds
+        }
+        defaults.set(resumePositions, forKey: Self.resumeKey(profileID))
+    }
+
+    func clearResume(videoID: String) {
+        guard let profileID else { return }
+        resumePositions.removeValue(forKey: videoID)
+        defaults.set(resumePositions, forKey: Self.resumeKey(profileID))
+    }
+
+    /// Fraction watched, for the progress bar on cards.
+    func watchedFraction(for video: Video) -> Double? {
+        guard let seconds = resumePositions[video.id], video.lengthSeconds > 0 else { return nil }
+        return min(max(seconds / Double(video.lengthSeconds), 0), 1)
+    }
+
+    /// Partially-watched videos, most recent first — the "Continue Watching" row.
+    var continueWatching: [Video] {
+        history.filter { resumePosition(for: $0.id) != nil }
     }
 
     // MARK: - Following
@@ -123,6 +169,7 @@ final class Library: ObservableObject {
         UserDefaults.standard.removeObject(forKey: historyKey(profileID))
         UserDefaults.standard.removeObject(forKey: savedKey(profileID))
         UserDefaults.standard.removeObject(forKey: followedKey(profileID))
+        UserDefaults.standard.removeObject(forKey: resumeKey(profileID))
     }
 
     private func loadChannels(_ key: String) -> [Channel] {

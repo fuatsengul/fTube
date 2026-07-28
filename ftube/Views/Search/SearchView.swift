@@ -60,15 +60,15 @@ struct SearchView: View {
                 }
             }
         } else {
-            // Fixed four-across grid.
-            let columns = Array(repeating: GridItem(.fixed(Self.cardWidth), spacing: Self.gridSpacing), count: 4)
-            LazyVGrid(columns: columns, spacing: 50) {
+            // Compact five-across grid: small enough that rows clear the system keyboard.
+            let columns = Array(repeating: GridItem(.fixed(Self.cardWidth), spacing: Self.gridSpacing), count: 5)
+            LazyVGrid(columns: columns, spacing: 34) {
                 ForEach(results) { video in
                     VideoCard(video: video, width: Self.cardWidth) { coordinator.play(video) }
                 }
             }
             .padding(.horizontal, screenMargin)
-            .padding(.top, 20)
+            .padding(.top, 30)
             .padding(.bottom, 50)
         }
     }

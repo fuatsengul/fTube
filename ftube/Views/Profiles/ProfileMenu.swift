@@ -45,7 +45,7 @@ struct ProfileMenu: View {
         .focused($focused)
         .sheet(item: $pinPrompt) { prompt in
             PINEntryView(title: prompt.title, subtitle: prompt.subtitle) { entered in
-                guard profiles.verify(pin: entered) else { return false }
+                guard prompt.verify(entered) else { return false }
                 prompt.onSuccess()
                 return true
             }
@@ -74,21 +74,23 @@ struct ProfileMenu: View {
 
     // MARK: - Actions
 
+    /// Switching asks for the *target* profile's PIN, so a child can't get into a
+    /// protected profile without a grown-up.
     private func switchTo(_ profile: Profile) {
         guard profile.id != current?.id else { return }
-        guarded { profiles.select(profile) }
-    }
-
-    private func requestSignOut() {
-        guarded { profiles.signOut() }
-    }
-
-    /// Leaving a kids profile needs the PIN; adult profiles switch straight away.
-    private func guarded(_ action: @escaping () -> Void) {
-        if current?.isChild == true, profiles.hasPIN {
-            pinPrompt = PINPrompt(title: "Enter PIN", subtitle: "Ask a grown-up to switch profiles.", onSuccess: action)
-        } else {
-            action()
+        guard profiles.hasPIN(profile) else {
+            profiles.select(profile)
+            return
         }
+        pinPrompt = PINPrompt(
+            title: profile.name,
+            subtitle: "Enter this profile's PIN.",
+            verify: { profiles.verify($0, for: profile) }
+        ) { profiles.select(profile) }
+    }
+
+    /// Back to the picker — always allowed; each profile guards itself.
+    private func requestSignOut() {
+        profiles.signOut()
     }
 }

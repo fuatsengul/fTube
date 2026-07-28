@@ -7,6 +7,7 @@ struct ProfileEditorView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: Profile
+    @State private var settingPIN = false
     private let isNew: Bool
 
     init(profile: Profile, isNew: Bool) {
@@ -30,6 +31,7 @@ struct ProfileEditorView: View {
                         typeChips
                         colorChips
                         symbolChips
+                        pinSection
                         actions
                     }
                     .padding(.vertical, 40)
@@ -37,6 +39,13 @@ struct ProfileEditorView: View {
                 .scrollClipDisabled()
             }
             .padding(.horizontal, 90)
+        }
+        .sheet(isPresented: $settingPIN) {
+            PINEntryView(title: "Set a PIN for \(draft.name.isEmpty ? "this profile" : draft.name)",
+                         subtitle: "You'll need it to open or edit this profile.") { entered in
+                profiles.setPIN(entered, for: draft)
+                return true
+            }
         }
     }
 
@@ -162,6 +171,37 @@ struct ProfileEditorView: View {
             .frame(maxWidth: 760)
         }
     }
+
+    /// Each profile carries its own PIN — there's no shared password.
+    private var pinSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            fieldLabel("PIN")
+            HStack(spacing: 18) {
+                SelectableChip(isSelected: hasPIN) { settingPIN = true } content: {
+                    Label(hasPIN ? "Change PIN" : "Set PIN", systemImage: "lock")
+                        .font(.title3.weight(.medium))
+                        .padding(.horizontal, 30).padding(.vertical, 16)
+                }
+                if hasPIN {
+                    SelectableChip(isSelected: false) {
+                        profiles.setPIN(nil, for: draft)
+                    } content: {
+                        Label("Remove", systemImage: "lock.open")
+                            .font(.title3.weight(.medium))
+                            .padding(.horizontal, 30).padding(.vertical, 16)
+                    }
+                }
+            }
+            Text(hasPIN
+                 ? "This profile asks for its PIN before it can be opened or edited."
+                 : "Without a PIN, anyone can open this profile.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 620, alignment: .leading)
+        }
+    }
+
+    private var hasPIN: Bool { profiles.hasPIN(draft) }
 
     private var actions: some View {
         HStack(spacing: 20) {

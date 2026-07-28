@@ -16,6 +16,8 @@ final class MPVMetalViewController: UIViewController {
     /// Set before the view loads. `audioURL` is an optional separate audio track.
     var playURL: URL?
     var audioURL: URL?
+    /// Seconds to resume from on first load.
+    var startAt: Double = 0
 
     var onBuffering: ((Bool) -> Void)?
     var onEndFile: (() -> Void)?
@@ -55,7 +57,7 @@ final class MPVMetalViewController: UIViewController {
         setupMpv()
 
         if let url = playURL {
-            loadFile(url, audioURL: audioURL)
+            loadFile(url, audioURL: audioURL, startAt: startAt)
         }
     }
 
@@ -91,6 +93,16 @@ final class MPVMetalViewController: UIViewController {
         checkError(mpv_set_option(mpv, "wid", MPV_FORMAT_INT64, &metalLayer))
         checkError(mpv_set_option_string(mpv, "subs-match-os-language", "yes"))
         checkError(mpv_set_option_string(mpv, "subs-fallback", "yes"))
+        // Subtitle styling. libass needs an explicit font on tvOS — without one it renders
+        // nothing at all. Sized and outlined for reading across a room.
+        checkError(mpv_set_option_string(mpv, "sub-font", "sans-serif"))
+        checkError(mpv_set_option_string(mpv, "sub-font-size", "46"))
+        checkError(mpv_set_option_string(mpv, "sub-color", "#FFFFFFFF"))
+        checkError(mpv_set_option_string(mpv, "sub-border-color", "#FF000000"))
+        checkError(mpv_set_option_string(mpv, "sub-border-size", "3"))
+        checkError(mpv_set_option_string(mpv, "sub-shadow-offset", "1"))
+        checkError(mpv_set_option_string(mpv, "sub-visibility", "yes"))
+        checkError(mpv_set_option_string(mpv, "sub-ass-override", "force"))
         checkError(mpv_set_option_string(mpv, "vo", "gpu-next"))
         checkError(mpv_set_option_string(mpv, "gpu-api", "vulkan"))
         checkError(mpv_set_option_string(mpv, "gpu-context", "moltenvk"))
@@ -112,15 +124,19 @@ final class MPVMetalViewController: UIViewController {
         }, UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque()))
     }
 
-    func loadFile(_ url: URL, audioURL: URL? = nil) {
+    func loadFile(_ url: URL, audioURL: URL? = nil, startAt: Double = 0) {
         // mpv loadfile: <url> <flags> <index> <options>. The options list is comma-separated
         // key=value, so the audio URL (which contains commas) must use mpv's %<len>% escaping.
-        var args: [String] = [url.absoluteString, "replace"]
+        var options: [String] = []
+        if startAt > 0 { options.append("start=\(Int(startAt))") }
         if let audioURL {
             let value = audioURL.absoluteString
-            let escaped = "%\(value.utf8.count)%\(value)"
+            options.append("audio-file=%\(value.utf8.count)%\(value)")
+        }
+        var args: [String] = [url.absoluteString, "replace"]
+        if !options.isEmpty {
             args.append("0") // index
-            args.append("audio-file=\(escaped)")
+            args.append(options.joined(separator: ","))
         }
         command("loadfile", args: args)
     }
@@ -137,7 +153,10 @@ final class MPVMetalViewController: UIViewController {
 
     /// Adds and selects an external subtitle track.
     func addSubtitle(_ url: URL) {
+        guard mpv != nil else { return }
+        FTLog("mpv: sub-add \(url.absoluteString.prefix(90))")
         command("sub-add", args: [url.absoluteString, "select"])
+        mpv_set_property_string(mpv, "sub-visibility", "yes")
     }
 
     func disableSubtitles() {
@@ -229,7 +248,12 @@ final class MPVMetalViewController: UIViewController {
                     let ef = UnsafePointer<mpv_event_end_file>(OpaquePointer(event!.pointee.data))?.pointee
                     let reason = ef?.reason
                     FTLog("mpv: end-file reason=\(reason?.rawValue ?? 999) err=\(ef?.error ?? 0)")
-                    DispatchQueue.main.async { self.onEndFile?() }
+                    // Only a genuine end-of-stream means "finished". Switching quality or audio
+                    // uses `loadfile … replace`, which ends the old file with reason STOP —
+                    // treating that as EOF would close the player mid-watch.
+                    if reason == MPV_END_FILE_REASON_EOF {
+                        DispatchQueue.main.async { self.onEndFile?() }
+                    }
                 case MPV_EVENT_SHUTDOWN:
                     mpv_terminate_destroy(self.mpv)
                     self.mpv = nil

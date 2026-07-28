@@ -12,6 +12,8 @@ struct MPVSource: Equatable {
     let audioURL: URL?
     let label: String
     var isLive: Bool = false
+    /// Seconds to resume from ("continue where you left off").
+    var startAt: Double = 0
 }
 
 /// A selectable quality (a video-only stream paired with the shared audio track).
@@ -56,6 +58,8 @@ struct MPVPlayerScreen: View {
     /// Called on each tick while video is actually playing (drives kids' screen-time budget).
     /// Return `true` when the budget has run out, and playback stops.
     var onPlaybackTick: ((Double) -> Bool)?
+    /// Reports the playback position so it can be resumed later.
+    var onProgress: ((Double, Double) -> Void)?
 
     @StateObject private var holder = MPVHolder()
     @FocusState private var focus: PField?
@@ -78,6 +82,7 @@ struct MPVPlayerScreen: View {
     @State private var scrubTime: Double = 0
     @State private var scrubStart: Double = 0
     @State private var lastLiveSeek = Date.distantPast
+    @State private var lastProgressSave = Date.distantPast
 
     // Tap-to-skip: a burst of taps on one side of the touch surface.
     @State private var tapSide = 0            // -1 back, +1 forward
@@ -101,6 +106,7 @@ struct MPVPlayerScreen: View {
          captions: [Caption] = [],
          audioTracks: [AudioTrack] = [],
          onPlaybackTick: ((Double) -> Bool)? = nil,
+         onProgress: ((Double, Double) -> Void)? = nil,
          onExit: @escaping () -> Void) {
         self.source = source
         self.title = title
@@ -110,6 +116,7 @@ struct MPVPlayerScreen: View {
         self.captions = captions
         self.audioTracks = audioTracks
         self.onPlaybackTick = onPlaybackTick
+        self.onProgress = onProgress
         self.onExit = onExit
         _currentQuality = State(initialValue: source.label)
         _currentVideoURL = State(initialValue: source.videoURL)
@@ -127,6 +134,7 @@ struct MPVPlayerScreen: View {
 
             MPVContainer(source: source, holder: holder,
                          onBuffering: { buffering = $0 },
+                         onFileLoaded: reapplySubtitleIfNeeded,
                          onEnd: onExit,
                          onPan: handlePan)
                 .ignoresSafeArea()
@@ -179,6 +187,8 @@ struct MPVPlayerScreen: View {
         }
         .onDisappear {
             NowPlaying.shared.end()
+            // Remember where we stopped so the video can be resumed.
+            if !isLive { onProgress?(currentTime, duration) }
         }
     }
 
@@ -376,6 +386,11 @@ struct MPVPlayerScreen: View {
                 c.pause()
                 isPaused = true
             }
+            // Checkpoint the position every few seconds so a crash or power-off still resumes.
+            if !isLive, Date().timeIntervalSince(lastProgressSave) > 5 {
+                lastProgressSave = Date()
+                onProgress?(currentTime, duration)
+            }
         }
     }
 
@@ -568,6 +583,13 @@ struct MPVPlayerScreen: View {
         buffering = true
     }
 
+    /// `loadfile` drops external subtitles, so re-attach the chosen one after a reload.
+    private func reapplySubtitleIfNeeded() {
+        guard currentCaption != "off",
+              let caption = captions.first(where: { $0.id == currentCaption }) else { return }
+        holder.controller?.addSubtitle(caption.url)
+    }
+
     private func selectCaption(_ c: Caption?) {
         if let c {
             currentCaption = c.id
@@ -624,6 +646,7 @@ private struct MPVContainer: UIViewControllerRepresentable {
     let source: MPVSource
     let holder: MPVHolder
     let onBuffering: (Bool) -> Void
+    let onFileLoaded: () -> Void
     let onEnd: () -> Void
     let onPan: (ScrubPhase, CGFloat, CGFloat) -> Void
 
@@ -631,8 +654,12 @@ private struct MPVContainer: UIViewControllerRepresentable {
         let vc = MPVMetalViewController()
         vc.playURL = source.videoURL
         vc.audioURL = source.audioURL
+        vc.startAt = source.startAt
         vc.onBuffering = onBuffering
-        vc.onFileLoaded = { onBuffering(false) }
+        vc.onFileLoaded = {
+            onBuffering(false)
+            onFileLoaded()
+        }
         vc.onEndFile = onEnd
         vc.onPan = onPan
         holder.controller = vc

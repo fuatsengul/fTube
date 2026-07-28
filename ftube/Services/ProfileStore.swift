@@ -10,12 +10,10 @@ final class ProfileStore: ObservableObject {
     /// The profile currently in use. `nil` means "show the profile picker".
     @Published private(set) var current: Profile?
 
-    /// Parental PIN (4 digits). When set, leaving a child profile and opening parental
-    /// controls require it. Stored locally in the clear — this is a family convenience lock,
+    /// Per-profile 4-digit PINs, keyed by profile id. A profile with a PIN asks for it before
+    /// it can be entered or edited. Stored locally in the clear — a family convenience lock,
     /// not real security.
-    @Published var pin: String? {
-        didSet { defaults.set(pin, forKey: Keys.pin) }
-    }
+    @Published private(set) var pins: [String: String] = [:]
 
     /// Whether child profiles may use Search. On by default — kids' search only ever queries
     /// inside the approved channels, so it can't surface anything outside the allowlist.
@@ -30,7 +28,8 @@ final class ProfileStore: ObservableObject {
     private enum Keys {
         static let profiles = "ftube.profiles"
         static let lastProfile = "ftube.lastProfileID"
-        static let pin = "ftube.parentalPIN"
+        static let pins = "ftube.profilePINs"
+        static let legacyPIN = "ftube.parentalPIN"
         static let childSearch = "ftube.childSearchEnabled"
         static let approved = "ftube.approvedChannels"
         static let migratedV1 = "ftube.profilesMigratedV1"
@@ -40,7 +39,7 @@ final class ProfileStore: ObservableObject {
     var canAddProfile: Bool { profiles.count < maxProfiles }
 
     init() {
-        pin = defaults.string(forKey: Keys.pin)
+        pins = defaults.dictionary(forKey: Keys.pins) as? [String: String] ?? [:]
         childSearchEnabled = defaults.object(forKey: Keys.childSearch) as? Bool ?? true
 
         if let data = defaults.data(forKey: Keys.profiles),
@@ -58,6 +57,17 @@ final class ProfileStore: ObservableObject {
         }
 
         migrateLegacyLibraryIfNeeded()
+        migrateLegacyPINIfNeeded()
+    }
+
+    /// The old single parental PIN becomes each adult profile's own PIN.
+    private func migrateLegacyPINIfNeeded() {
+        guard let legacy = defaults.string(forKey: Keys.legacyPIN), !legacy.isEmpty else { return }
+        for profile in profiles where !profile.isChild {
+            pins[profile.id.uuidString] = legacy
+        }
+        persistPINs()
+        defaults.removeObject(forKey: Keys.legacyPIN)
     }
 
     /// Two adults and one child to start with — all renamable.
@@ -117,6 +127,8 @@ final class ProfileStore: ObservableObject {
         // Always keep at least one profile.
         guard profiles.count > 1 else { return }
         profiles.removeAll { $0.id == profile.id }
+        pins.removeValue(forKey: profile.id.uuidString)
+        persistPINs()
         Library.eraseData(for: profile.id)
         if current?.id == profile.id { current = nil }
         persistProfiles()
@@ -124,12 +136,28 @@ final class ProfileStore: ObservableObject {
 
     // MARK: - Parental controls
 
-    func verify(pin candidate: String) -> Bool {
-        guard let pin, !pin.isEmpty else { return true } // no PIN set → unlocked
-        return candidate == pin
+    /// Whether this profile is protected by its own PIN.
+    func hasPIN(_ profile: Profile) -> Bool {
+        !(pins[profile.id.uuidString] ?? "").isEmpty
     }
 
-    var hasPIN: Bool { !(pin ?? "").isEmpty }
+    func verify(_ candidate: String, for profile: Profile) -> Bool {
+        guard hasPIN(profile) else { return true }
+        return candidate == pins[profile.id.uuidString]
+    }
+
+    func setPIN(_ pin: String?, for profile: Profile) {
+        if let pin, !pin.isEmpty {
+            pins[profile.id.uuidString] = pin
+        } else {
+            pins.removeValue(forKey: profile.id.uuidString)
+        }
+        persistPINs()
+    }
+
+    private func persistPINs() {
+        defaults.set(pins, forKey: Keys.pins)
+    }
 
     func approve(channel: Channel) {
         guard !approvedChannels.contains(where: { $0.id == channel.id }) else { return }

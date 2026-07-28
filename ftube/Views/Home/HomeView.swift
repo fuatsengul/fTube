@@ -35,7 +35,7 @@ struct HomeView: View {
     private var reloadKey: String {
         let profileID = profiles.current?.id.uuidString ?? "none"
         let approved = profiles.approvedChannels.count
-        return "\(settings.serverURLString)|\(profileID)|\(approved)|\(library.followed.count)|\(library.history.first?.id ?? "none")|\(library.history.count)"
+        return "\(settings.serverURLString)|\(profileID)|\(approved)|\(library.followed.count)|\(library.resumePositions.count)|\(library.history.first?.id ?? "none")|\(library.history.count)"
     }
 
     @ViewBuilder
@@ -101,9 +101,16 @@ struct HomeView: View {
             relatedByVideo.append((watched, related))
         }
 
-        // 1) Continue where you left off.
-        if !library.history.isEmpty {
-            built.append(HomeSection(title: "Recently Watched", videos: Array(library.history.prefix(12))))
+        // 1) Part-watched videos come first — pick up where you left off.
+        let unfinished = library.continueWatching
+        if !unfinished.isEmpty {
+            built.append(HomeSection(title: "Continue Watching", videos: Array(unfinished.prefix(12))))
+        }
+
+        // 2) Everything else you've watched recently.
+        let recent = library.history.filter { library.resumePosition(for: $0.id) == nil }
+        if !recent.isEmpty {
+            built.append(HomeSection(title: "Recently Watched", videos: Array(recent.prefix(12))))
         }
 
         // 2) "Recommended for you" — pool recommendations across everything you've watched and
@@ -153,8 +160,13 @@ struct HomeView: View {
 
         // Only replay history that still comes from an approved channel.
         let safeHistory = library.history.filter { approvedIDs.contains($0.authorID) }
-        if !safeHistory.isEmpty {
-            built.append(HomeSection(title: "Watch Again", videos: Array(safeHistory.prefix(12))))
+        let unfinished = safeHistory.filter { library.resumePosition(for: $0.id) != nil }
+        if !unfinished.isEmpty {
+            built.append(HomeSection(title: "Keep Watching", videos: Array(unfinished.prefix(12))))
+        }
+        let finished = safeHistory.filter { library.resumePosition(for: $0.id) == nil }
+        if !finished.isEmpty {
+            built.append(HomeSection(title: "Watch Again", videos: Array(finished.prefix(12))))
         }
         for channel in approved {
             if let videos = try? await api.channelVideos(id: channel.id), !videos.isEmpty {

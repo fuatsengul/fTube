@@ -65,12 +65,9 @@ struct ProfilePickerView: View {
         }
         .sheet(item: $pinPrompt) { prompt in
             PINEntryView(title: prompt.title, subtitle: prompt.subtitle) { entered in
-                if profiles.verify(pin: entered) {
-                    prompt.onSuccess()
-                    pinPrompt = nil
-                    return true
-                }
-                return false
+                guard prompt.verify(entered) else { return false }
+                prompt.onSuccess()
+                return true
             }
         }
     }
@@ -86,35 +83,23 @@ struct ProfilePickerView: View {
     // MARK: - Actions
 
     private func choose(_ profile: Profile) {
-        if isEditing {
-            editingProfile = profile
+        // A profile with its own PIN asks for it straight away, whether entering or editing.
+        guard profiles.hasPIN(profile) else {
+            if isEditing { editingProfile = profile } else { profiles.select(profile) }
             return
         }
-        // Entering an adult profile from a locked setup requires the PIN.
-        if !profile.isChild, profiles.hasPIN {
-            pinPrompt = PINPrompt(
-                title: "Enter PIN",
-                subtitle: "This profile is protected."
-            ) { profiles.select(profile) }
-            return
+        pinPrompt = PINPrompt(
+            title: profile.name,
+            subtitle: isEditing ? "Enter this profile's PIN to edit it." : "Enter this profile's PIN.",
+            verify: { profiles.verify($0, for: profile) }
+        ) {
+            if isEditing { editingProfile = profile } else { profiles.select(profile) }
         }
-        profiles.select(profile)
     }
 
     private func toggleEditing() {
-        if isEditing {
-            isEditing = false
-            return
-        }
-        // Managing profiles is a parent action.
-        if profiles.hasPIN {
-            pinPrompt = PINPrompt(
-                title: "Enter PIN",
-                subtitle: "Managing profiles is protected."
-            ) { isEditing = true }
-        } else {
-            isEditing = true
-        }
+        // Entering edit mode is open; individual profiles are protected by their own PIN.
+        isEditing.toggle()
     }
 
     private func newProfileTemplate() -> Profile {
@@ -133,11 +118,12 @@ struct BareButtonStyle: ButtonStyle {
     }
 }
 
-/// A PIN request with a completion to run once it's accepted.
+/// A PIN request: how to check the entered code, and what to do once it's accepted.
 struct PINPrompt: Identifiable {
     let id = UUID()
     let title: String
     let subtitle: String
+    let verify: (String) -> Bool
     let onSuccess: () -> Void
 }
 
