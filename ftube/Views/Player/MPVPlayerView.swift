@@ -134,7 +134,7 @@ struct MPVPlayerScreen: View {
 
             MPVContainer(source: source, holder: holder,
                          onBuffering: { buffering = $0 },
-                         onFileLoaded: reapplySubtitleIfNeeded,
+                         onFileLoaded: handleFileLoaded,
                          onEnd: onExit,
                          onPan: handlePan)
                 .ignoresSafeArea()
@@ -581,6 +581,16 @@ struct MPVPlayerScreen: View {
     private func reloadStreams() {
         holder.controller?.reload(videoURL: currentVideoURL, audioURL: currentAudioURL, startAt: currentTime)
         buffering = true
+    }
+
+    /// Once mpv has the file open we know the duration, and mpv has finished setting up audio —
+    /// so refresh Now Playing and re-assert the session, then restore any chosen subtitle.
+    private func handleFileLoaded() {
+        NowPlaying.shared.activateAudioSession()
+        NowPlaying.shared.begin(title: title, channel: channel,
+                                duration: holder.controller?.duration ?? duration,
+                                artworkURL: thumbnailURL)
+        reapplySubtitleIfNeeded()
     }
 
     /// `loadfile` drops external subtitles, so re-attach the chosen one after a reload.

@@ -24,6 +24,12 @@
 	<true/>
 	<key>UILaunchScreen</key>
 	<dict/>
+	<!-- Required for the system to treat fTube as the Now Playing app, which is what puts
+	     playback controls on the iPhone lock screen / Remote app and in Control Centre. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
