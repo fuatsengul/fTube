@@ -66,11 +66,17 @@ struct InvidiousAPI {
 
     // MARK: - Video details + streams
 
-    func videoDetails(id: String) async throws -> (video: Video, streams: [PlaybackStream], captions: [Caption]) {
+    func videoDetails(id: String) async throws
+        -> (video: Video, streams: [PlaybackStream], captions: [Caption], audioTracks: [AudioTrack]) {
         var query: [URLQueryItem] = []
         if proxyStreams { query.append(URLQueryItem(name: "local", value: "true")) }
         let details: IVVideoDetails = try await get("/api/v1/videos/\(id)", query: query)
-        return (details.toVideo(baseURL: baseURL), details.toStreams(baseURL: baseURL), details.toCaptions(baseURL: baseURL))
+        return (
+            details.toVideo(baseURL: baseURL),
+            details.toStreams(baseURL: baseURL),
+            details.toCaptions(baseURL: baseURL),
+            details.toAudioTracks(baseURL: baseURL)
+        )
     }
 
     // MARK: - Channel
@@ -147,6 +153,16 @@ struct InvidiousAPI {
             case let .decoding(error): return "Could not read server response: \(error.localizedDescription)"
             }
         }
+    }
+}
+
+extension Error {
+    /// True when a request was cancelled (view dismissed, task replaced). These are not real
+    /// failures and must never be shown to the user as "can't play" / "couldn't load".
+    var isCancellation: Bool {
+        if self is CancellationError { return true }
+        if let urlError = self as? URLError, urlError.code == .cancelled { return true }
+        return false
     }
 }
 
@@ -305,6 +321,32 @@ private struct IVVideoDetails: Decodable {
         return resolveURL(urlString, baseURL: baseURL)
     }
 
+    /// One entry per audio language, keeping the highest bitrate of each.
+    /// The original track sorts first so it can be the default.
+    func toAudioTracks(baseURL: URL) -> [AudioTrack] {
+        let aac = (adaptiveFormats ?? []).filter(\.isAACAudio)
+        var best: [String: AudioTrack] = [:]
+        for format in aac {
+            guard let urlString = format.url,
+                  let url = Self.resolveURL(urlString, baseURL: baseURL) else { continue }
+            let info = format.audioInfo
+            let track = AudioTrack(
+                url: url,
+                languageCode: info.language,
+                displayName: info.name,
+                isOriginal: info.isOriginal,
+                bitrate: format.bitrateValue
+            )
+            let key = info.language.isEmpty ? "default" : info.language
+            if let existing = best[key], existing.bitrate >= track.bitrate { continue }
+            best[key] = track
+        }
+        return best.values.sorted {
+            if $0.isOriginal != $1.isOriginal { return $0.isOriginal }
+            return $0.displayName < $1.displayName
+        }
+    }
+
     /// Resolves a stream URL. With `local=true`, Invidious returns proxied paths that may be
     /// relative (`/videoplayback?...`); these must be resolved against the instance base URL.
     static func resolveURL(_ string: String, baseURL: URL) -> URL? {
@@ -344,6 +386,12 @@ private struct IVCaption: Decodable {
     let url: String
 }
 
+private struct IVAudioTrack: Decodable {
+    let id: String?
+    let displayName: String?
+    let audioIsDefault: Bool?
+}
+
 private struct IVAdaptiveFormat: Decodable {
     let url: String?
     let type: String?          // e.g. video/mp4; codecs="avc1.640028"
@@ -351,6 +399,31 @@ private struct IVAdaptiveFormat: Decodable {
     let bitrate: String?
     let fps: Int?
     let encoding: String?      // "h264" | "vp9" | "av01" (Invidious-provided)
+    let audioTrack: IVAudioTrack?
+
+    /// Language / track info for audio streams. YouTube puts it in the URL's `xtags`
+    /// (`acont=original:lang=en-US`), with `audioTrack` as a fallback.
+    var audioInfo: (language: String, name: String, isOriginal: Bool) {
+        let tags = Self.xtags(from: url ?? "")
+        let language = tags["lang"] ?? ""
+        let contentType = tags["acont"]
+        let isOriginal = contentType == "original" || audioTrack?.audioIsDefault == true
+        let name = audioTrack?.displayName
+            ?? AudioTrack.name(languageCode: language, contentType: contentType)
+        return (language, name, isOriginal)
+    }
+
+    /// Parses `xtags=acont=original:drc=1:lang=en-US` out of a stream URL.
+    private static func xtags(from urlString: String) -> [String: String] {
+        guard let range = urlString.range(of: "xtags=") else { return [:] }
+        let start = range.upperBound
+        let end = urlString[start...].firstIndex(of: "&") ?? urlString.endIndex
+        guard let decoded = String(urlString[start ..< end]).removingPercentEncoding else { return [:] }
+        return decoded.split(separator: ":").reduce(into: [:]) { result, pair in
+            let parts = pair.split(separator: "=", maxSplits: 1)
+            if parts.count == 2 { result[String(parts[0])] = String(parts[1]) }
+        }
+    }
 
     var isVideo: Bool { type?.hasPrefix("video/") == true }
     var isWebM: Bool { type?.contains("webm") == true }

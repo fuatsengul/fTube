@@ -20,42 +20,16 @@ struct SearchView: View {
     @FocusState private var searchFieldFocused: Bool
 
     var body: some View {
-        // Single stable ScrollView root so focus/tab selection never resets when results
-        // change. The search bar is the first scrollable element, so it scrolls away as you
-        // browse results and reappears when focus returns to the top.
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                searchBar
+        // tvOS's native search: the system keyboard (grid or linear, per the viewer's setting)
+        // with results laid out beside it — the same shape as Apple's own Search app.
+        NavigationStack {
+            ScrollView {
                 resultsArea
             }
+            .scrollClipDisabled()
+            .searchable(text: $query, placement: .automatic, prompt: "Search videos")
+            .onChange(of: query) { _, newValue in scheduleSearch(newValue) }
         }
-        .scrollClipDisabled()
-    }
-
-    private var searchBar: some View {
-        HStack(spacing: 20) {
-            Image(systemName: "magnifyingglass")
-                .font(.title2)
-                .foregroundStyle(.secondary)
-            TextField("Search videos", text: $query)
-                .textFieldStyle(.plain)
-                .font(.title3)
-                .focused($searchFieldFocused)
-                .onChange(of: query) { _, newValue in scheduleSearch(newValue) }
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                    results = []
-                    errorMessage = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, screenMargin)
-        .padding(.top, 30)
-        .padding(.bottom, 24)
     }
 
     @ViewBuilder

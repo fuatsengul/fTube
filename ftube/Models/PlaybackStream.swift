@@ -1,5 +1,36 @@
 import Foundation
 
+/// A selectable audio track — YouTube exposes the original plus dubbed/auto-dubbed languages.
+struct AudioTrack: Identifiable, Hashable {
+    var id: URL { url }
+    let url: URL
+    /// BCP-47-ish code from the stream, e.g. "en-US". Empty when the server doesn't say.
+    let languageCode: String
+    /// "English (Original)", "German (Auto-dubbed)", …
+    let displayName: String
+    let isOriginal: Bool
+    let bitrate: Int
+
+    /// Human name for a language code, with a suffix describing how it was produced.
+    static func name(languageCode: String, contentType: String?) -> String {
+        let locale = Locale(identifier: "en")
+        let language: String
+        if !languageCode.isEmpty,
+           let full = locale.localizedString(forIdentifier: languageCode) ?? locale
+               .localizedString(forLanguageCode: String(languageCode.split(separator: "-").first ?? "")) {
+            language = full
+        } else {
+            language = languageCode.isEmpty ? "Default" : languageCode
+        }
+        switch contentType {
+        case "original": return "\(language) (Original)"
+        case "dubbed-auto": return "\(language) (Auto-dubbed)"
+        case "dubbed": return "\(language) (Dubbed)"
+        default: return language
+        }
+    }
+}
+
 /// A playable stream resolved from an Invidious video response.
 struct PlaybackStream: Identifiable, Hashable {
     var id: URL { url }

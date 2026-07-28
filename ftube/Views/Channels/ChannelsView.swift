@@ -180,6 +180,12 @@ struct ChannelVideosView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .task { await load() }
+        // Coming back from the player: pick up a load that was cancelled while it was open.
+        .onAppear {
+            if videos.isEmpty && errorMessage == nil {
+                Task { await load() }
+            }
+        }
     }
 
     private func load() async {
@@ -188,11 +194,15 @@ struct ChannelVideosView: View {
             isLoading = false
             return
         }
-        defer { isLoading = false }
         do {
             videos = try await api.channelVideos(id: channel.id)
+            isLoading = false
         } catch {
+            // A cancelled request (e.g. the player opening over this view) isn't a failure —
+            // stay in the loading state and let the retry on reappear pick it up.
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
+            isLoading = false
         }
     }
 }

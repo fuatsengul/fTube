@@ -16,7 +16,7 @@ struct DirectPlayerView: View {
 
     enum Phase {
         case loading
-        case ready(MPVSource, detailed: Video, qualities: [PlayerQuality], captions: [Caption])
+        case ready(MPVSource, detailed: Video, qualities: [PlayerQuality], captions: [Caption], audioTracks: [AudioTrack])
         case failed(String)
     }
 
@@ -33,12 +33,15 @@ struct DirectPlayerView: View {
                     StatusView(systemImage: "play.rectangle", title: "Loading \(video.title)…", isLoading: true)
                 case let .failed(message):
                     StatusView(systemImage: "exclamationmark.triangle", title: "Can’t play video", message: message)
-                case let .ready(source, detailedVideo, qualities, captions):
+                case let .ready(source, detailedVideo, qualities, captions, audioTracks):
                     MPVPlayerScreen(
                         source: source,
                         title: detailedVideo.title,
+                        channel: detailedVideo.author,
+                        thumbnailURL: detailedVideo.thumbnailURL,
                         qualities: qualities,
                         captions: captions,
+                        audioTracks: audioTracks,
                         onPlaybackTick: { seconds in
                             screenTime.addPlaybackTime(seconds)
                             if screenTime.isExhausted {
@@ -70,15 +73,27 @@ struct DirectPlayerView: View {
             return
         }
         do {
-            let (detailedVideo, streams, captions) = try await api.videoDetails(id: video.id)
+            let (detailedVideo, streams, captions, audioTracks) = try await api.videoDetails(id: video.id)
             let qualities = Self.qualityOptions(streams)
-            FTLog("details ok for \(video.id): live=\(detailedVideo.isLive), \(streams.count) streams, \(qualities.count) qualities, \(captions.count) captions")
-            guard let source = Self.bestSource(streams, qualities: qualities, isLive: detailedVideo.isLive, preferredHeight: settings.preferredHeight) else {
+            FTLog("details ok for \(video.id): live=\(detailedVideo.isLive), \(streams.count) streams, \(qualities.count) qualities, \(captions.count) captions, \(audioTracks.count) audio tracks")
+            guard var source = Self.bestSource(streams, qualities: qualities, isLive: detailedVideo.isLive, preferredHeight: settings.preferredHeight) else {
                 phase = .failed("No playable streams were found for this video.")
                 return
             }
-            phase = .ready(source, detailed: detailedVideo, qualities: qualities, captions: captions)
+            // Start on the original-language audio when the video offers dubs.
+            if !detailedVideo.isLive, let original = audioTracks.first {
+                source = MPVSource(videoURL: source.videoURL, audioURL: original.url,
+                                   label: source.label, isLive: source.isLive)
+            }
+            // Put the video's original language first in the subtitle list too.
+            let originalLanguage = audioTracks.first(where: \.isOriginal)?.languageCode ?? ""
+            let orderedCaptions = Self.orderCaptions(captions, preferring: originalLanguage)
+
+            phase = .ready(source, detailed: detailedVideo, qualities: qualities,
+                           captions: orderedCaptions, audioTracks: audioTracks)
         } catch {
+            // A cancelled request (view dismissed / task replaced) is not a failure.
+            guard !error.isCancellation else { return }
             FTLog("details FAILED for \(video.id): \(error)")
             phase = .failed(error.localizedDescription)
         }
@@ -106,6 +121,18 @@ struct DirectPlayerView: View {
             return MPVSource(videoURL: hls.url, audioURL: nil, label: "Auto (HLS)", isLive: isLive)
         }
         return nil
+    }
+
+    /// Sorts captions so the video's original language comes first.
+    static func orderCaptions(_ captions: [Caption], preferring language: String) -> [Caption] {
+        guard !language.isEmpty else { return captions }
+        let base = String(language.split(separator: "-").first ?? "")
+        return captions.sorted { a, b in
+            let aMatch = a.languageCode.hasPrefix(base)
+            let bMatch = b.languageCode.hasPrefix(base)
+            if aMatch != bMatch { return aMatch }
+            return a.label < b.label
+        }
     }
 
     /// All selectable qualities across codecs/frame-rates, best first (Yattee-style detail).

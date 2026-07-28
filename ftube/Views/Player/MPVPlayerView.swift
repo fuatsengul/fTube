@@ -32,10 +32,10 @@ final class MPVHolder: ObservableObject {
 }
 
 private enum PField: Hashable {
-    case surface, scrubber, scrubCapture, play, quality, subtitles, option(String)
+    case surface, scrubber, scrubCapture, play, quality, audio, subtitles, option(String)
 }
 
-private enum Popup { case quality, subtitles }
+private enum Popup { case quality, audio, subtitles }
 
 /// Full-screen mpv player.
 ///
@@ -46,8 +46,11 @@ private enum Popup { case quality, subtitles }
 struct MPVPlayerScreen: View {
     let source: MPVSource
     let title: String
+    var channel: String = ""
+    var thumbnailURL: URL?
     var qualities: [PlayerQuality] = []
     var captions: [Caption] = []
+    var audioTracks: [AudioTrack] = []
     let onExit: () -> Void
 
     /// Called on each tick while video is actually playing (drives kids' screen-time budget).
@@ -66,6 +69,9 @@ struct MPVPlayerScreen: View {
     @State private var isPaused = false
     @State private var currentQuality: String
     @State private var currentCaption = "off"
+    // Track the active video/audio URLs so switching one preserves the other.
+    @State private var currentVideoURL: URL
+    @State private var currentAudioURL: URL?
     @State private var hideTask: Task<Void, Never>?
     @State private var seekStep: Double = 10
     @State private var lastSeekAt = Date.distantPast
@@ -89,17 +95,25 @@ struct MPVPlayerScreen: View {
 
     init(source: MPVSource,
          title: String,
+         channel: String = "",
+         thumbnailURL: URL? = nil,
          qualities: [PlayerQuality] = [],
          captions: [Caption] = [],
+         audioTracks: [AudioTrack] = [],
          onPlaybackTick: ((Double) -> Bool)? = nil,
          onExit: @escaping () -> Void) {
         self.source = source
         self.title = title
+        self.channel = channel
+        self.thumbnailURL = thumbnailURL
         self.qualities = qualities
         self.captions = captions
+        self.audioTracks = audioTracks
         self.onPlaybackTick = onPlaybackTick
         self.onExit = onExit
         _currentQuality = State(initialValue: source.label)
+        _currentVideoURL = State(initialValue: source.videoURL)
+        _currentAudioURL = State(initialValue: source.audioURL)
     }
 
     private var isLive: Bool { source.isLive }
@@ -161,6 +175,10 @@ struct MPVPlayerScreen: View {
             controlsVisible = true
             focus = .play
             scheduleHide()
+            startNowPlaying()
+        }
+        .onDisappear {
+            NowPlaying.shared.end()
         }
     }
 
@@ -206,6 +224,9 @@ struct MPVPlayerScreen: View {
                     iconButton(isPaused ? "play.fill" : "pause.fill", .play) { togglePause() }
                     if !qualities.isEmpty {
                         textButton("Quality", .quality) { openPopup(.quality) }
+                    }
+                    if audioTracks.count > 1 {
+                        textButton("Audio", .audio) { openPopup(.audio) }
                     }
                     textButton("Subtitles", .subtitles) { openPopup(.subtitles) }
                     Spacer()
@@ -278,15 +299,22 @@ struct MPVPlayerScreen: View {
     @ViewBuilder
     private func popupCard(_ p: Popup) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(p == .quality ? "Quality" : "Subtitles")
+            Text(popupTitle(p))
                 .font(.headline).foregroundStyle(.secondary).padding(.bottom, 4)
             ScrollView {
                 VStack(spacing: 4) {
-                    if p == .quality {
+                    switch p {
+                    case .quality:
                         ForEach(qualities) { q in
                             popupRow(q.label, selected: q.label == currentQuality, id: q.id) { selectQuality(q) }
                         }
-                    } else {
+                    case .audio:
+                        ForEach(audioTracks) { track in
+                            popupRow(track.displayName,
+                                     selected: track.url == currentAudioURL,
+                                     id: track.id.absoluteString) { selectAudio(track) }
+                        }
+                    case .subtitles:
                         popupRow("Off", selected: currentCaption == "off", id: "off") { selectCaption(nil) }
                         ForEach(captions) { c in
                             popupRow(c.label, selected: c.id == currentCaption, id: c.id) { selectCaption(c) }
@@ -316,12 +344,30 @@ struct MPVPlayerScreen: View {
 
     // MARK: - Playback state
 
+    /// Publishes this video to the system so Control Centre and the iPhone Remote can drive it.
+    private func startNowPlaying() {
+        let np = NowPlaying.shared
+        np.onPlay = { holder.controller?.play(); isPaused = false }
+        np.onPause = { holder.controller?.pause(); isPaused = true }
+        np.onTogglePlayPause = { togglePause() }
+        np.onSeek = { position in
+            holder.controller?.seek(to: position)
+            currentTime = position
+        }
+        np.onSkip = { delta in
+            holder.controller?.seek(by: delta)
+            currentTime = clampTime(currentTime + delta)
+        }
+        np.begin(title: title, channel: channel, duration: duration, artworkURL: thumbnailURL)
+    }
+
     private func tick() {
         guard let c = holder.controller else { return }
         if !scrubMode { currentTime = c.currentTime }
         duration = c.duration
         isPaused = c.isPaused
         c.setPanEnabled(scrubMode) // swipe only scrubs while unlocked
+        NowPlaying.shared.update(elapsed: currentTime, duration: duration, isPaused: isPaused)
 
         // Screen-time only accrues while video is genuinely playing — not paused, not
         // buffering, not scrubbing, and not sitting in a menu.
@@ -469,26 +515,57 @@ struct MPVPlayerScreen: View {
 
     // MARK: - Options
 
+    private func popupTitle(_ p: Popup) -> String {
+        switch p {
+        case .quality: return "Quality"
+        case .audio: return "Audio Language"
+        case .subtitles: return "Subtitles"
+        }
+    }
+
     private func openPopup(_ p: Popup) {
         hideTask?.cancel()
         withAnimation { popup = p }
-        focus = .option(p == .quality ? (qualities.first?.id ?? "off") : "off")
+        switch p {
+        case .quality: focus = .option(qualities.first?.id ?? "off")
+        case .audio: focus = .option(audioTracks.first?.id.absoluteString ?? "off")
+        case .subtitles: focus = .option("off")
+        }
     }
 
     private func closePopup() {
         let p = popup
         withAnimation { popup = nil }
-        focus = (p == .quality) ? .quality : .subtitles
+        switch p {
+        case .quality: focus = .quality
+        case .audio: focus = .audio
+        default: focus = .subtitles
+        }
         poke()
     }
 
     private func selectQuality(_ q: PlayerQuality) {
         currentQuality = q.label
-        holder.controller?.reload(videoURL: q.videoURL, audioURL: q.audioURL, startAt: currentTime)
-        buffering = true
+        currentVideoURL = q.videoURL
+        // Keep whatever audio language is playing rather than reverting to the default.
+        reloadStreams()
         withAnimation { popup = nil }
         focus = .quality
         poke()
+    }
+
+    private func selectAudio(_ track: AudioTrack) {
+        currentAudioURL = track.url
+        reloadStreams()
+        withAnimation { popup = nil }
+        focus = .audio
+        poke()
+    }
+
+    /// Reloads mpv with the current video+audio pair, resuming where we left off.
+    private func reloadStreams() {
+        holder.controller?.reload(videoURL: currentVideoURL, audioURL: currentAudioURL, startAt: currentTime)
+        buffering = true
     }
 
     private func selectCaption(_ c: Caption?) {
