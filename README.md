@@ -22,19 +22,37 @@ inspired by the interfaces of [Swiftfin](https://github.com/jellyfin/Swiftfin) a
 
 ## Features
 
-- **Tabbed interface** (Swiftfin‑style): Home, Search, History, Saved, Options.
+- **Tabbed interface** (Swiftfin‑style): Home, Channels, Search, History, Saved, Options.
+- **Viewer profiles** — several people share one Apple TV without sharing a watch history.
+  Each profile keeps its own history, saved list, followed channels and recommendations, and can
+  be locked with its own PIN.
+- **Kids profiles** — a child profile only sees channels a parent has approved, on Home, in the
+  Channels tab, and in search (search is scoped to the allowlist, so it can't surface anything
+  else). Options is hidden, and a **daily screen‑time budget** counts down only while a video is
+  actually playing — browsing or walking away costs nothing. When it runs out, a sleeping animal
+  says goodnight.
 - **Personalized Home** — no account required. It builds rows from *your* watch history:
-  "Recommended for You" (ranked by how often videos co‑occur across your watches), "Because you
-  watched …", and new uploads from channels you watch.
-- **Search** YouTube via Invidious and play with one click — straight into playback, no detail page.
-- **History & Saved** — long‑press any video to Save it.
+  "Continue Watching", "Recommended for You" (ranked by how often videos co‑occur across your
+  watches), "Because you watched …", and new uploads from channels you follow.
+- **Continue where you left off** — playback position is remembered per profile, resumed
+  automatically, and shown as a progress bar on each card.
+- **Search** YouTube via Invidious and play with one click — straight into playback, no detail
+  page. Uses tvOS's native search (keyboard beside results).
+- **Channels** — follow/unfollow channels and browse their videos.
+- **History & Saved** — long‑press any video to Save it, follow its channel, or approve that
+  channel for kids.
 - **Real 1080p playback via mpv.** YouTube serves regular videos as *separate* video + audio
   streams (DASH), which `AVPlayer` can't combine reliably. fTube uses
   [MPVKit](https://github.com/mpvkit/MPVKit) (libmpv) and feeds it the best **H.264 1080p video +
   AAC audio**, which mpv muxes on the fly. Live streams play via native HLS.
 - **Custom player controls** — a lock/unlock scrub bar (click to scrub with the remote, click to
-  set), accelerating seek, quality picker with **resolution · fps · codec** detail, and subtitle
-  selection.
+  set), accelerating seek, and tap‑to‑skip (double‑tap either side of the touch surface to jump
+  10s, keep tapping to escalate to 30/60/120).
+- **Quality, audio and subtitle selection** — quality listed with **resolution · fps · codec**,
+  audio language for videos with dubs (original selected by default), and subtitle tracks.
+- **Now Playing** — publishes to `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`, so playback
+  appears in Control Centre and on the iPhone Remote (mpv doesn't do this for free the way
+  `AVPlayer` does).
 
 ## Requirements
 
@@ -78,7 +96,9 @@ in `UserDefaults` — the durable local store on that platform.
   (`/trending`, `/search`, `/videos/{id}`, `/channels/{id}/videos`) — no third‑party networking.
 - **Playback:** [MPVKit](https://github.com/mpvkit/MPVKit) (libmpv + FFmpeg) rendered into a
   `CAMetalLayer` via MoltenVK; the minimal Metal player is adapted from MPVKit's tvOS demo.
-- **Storage:** watch history & saved videos in `UserDefaults`.
+- **Storage:** profiles, per‑profile history / saved / followed channels / resume positions, and
+  parental settings in `UserDefaults` — the only durable local store on tvOS (files written to
+  Application Support are purgeable there).
 
 ## Credits & inspiration
 
