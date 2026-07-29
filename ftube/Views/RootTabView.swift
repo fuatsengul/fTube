@@ -31,33 +31,42 @@ struct RootTabView: View {
 
     private var isChild: Bool { profiles.current?.isChild ?? false }
 
+    /// Selected tab, so a debug launch argument can jump straight to one.
+    @State private var selection = "home"
+
     var body: some View {
-        TabView {
+        TabView(selection: $selection) {
             HomeView()
                 .tabItem { Label("Home", systemImage: "house.fill") }
+                .tag("home")
 
             // Browsable channel tiles: the approved list for kids, watched channels for adults.
             ChannelsView()
                 .tabItem { Label("Channels", systemImage: "person.2.fill") }
+                .tag("channels")
 
             if !isChild || profiles.childSearchEnabled {
                 SearchView()
                     .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                    .tag("search")
             }
 
             // Kids don't get a History tab — Home already leads with "Watch Again".
             if !isChild {
                 HistoryView()
                     .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
+                    .tag("history")
             }
 
             SavedView()
                 .tabItem { Label("Saved", systemImage: "bookmark.fill") }
+                .tag("saved")
 
             // Kids have no Options tab; they switch profiles with the corner button.
             if !isChild {
                 OptionsView()
                     .tabItem { Label("Options", systemImage: "gearshape.fill") }
+                    .tag("options")
             }
         }
         // One persistent profile button in the top-right corner, across every tab. Sitting on
@@ -81,6 +90,7 @@ struct RootTabView: View {
         .onAppear {
             // Debug: `-autoplay <videoID>` launches straight into playback for diagnostics.
             let args = ProcessInfo.processInfo.arguments
+            if args.contains("-searchdemo") { selection = "search" }
             if args.contains("-hq") { settings.preferHighQuality = true }
             if let i = args.firstIndex(of: "-autoplay"), i + 1 < args.count {
                 let id = args[i + 1]
