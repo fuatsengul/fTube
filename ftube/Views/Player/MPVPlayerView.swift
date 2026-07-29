@@ -53,6 +53,8 @@ struct MPVPlayerScreen: View {
     var qualities: [PlayerQuality] = []
     var captions: [Caption] = []
     var audioTracks: [AudioTrack] = []
+    /// SponsorBlock segments to skip past.
+    var sponsorSegments: [SponsorSegment] = []
     let onExit: () -> Void
 
     /// Called on each tick while video is actually playing (drives kids' screen-time budget).
@@ -83,6 +85,9 @@ struct MPVPlayerScreen: View {
     @State private var scrubStart: Double = 0
     @State private var lastLiveSeek = Date.distantPast
     @State private var lastProgressSave = Date.distantPast
+    @State private var lastSkippedSegmentID: String?
+    @State private var sponsorToast: String?
+    @State private var sponsorToastTask: Task<Void, Never>?
 
     // Tap-to-skip: a burst of taps on one side of the touch surface.
     @State private var tapSide = 0            // -1 back, +1 forward
@@ -105,6 +110,7 @@ struct MPVPlayerScreen: View {
          qualities: [PlayerQuality] = [],
          captions: [Caption] = [],
          audioTracks: [AudioTrack] = [],
+         sponsorSegments: [SponsorSegment] = [],
          onPlaybackTick: ((Double) -> Bool)? = nil,
          onProgress: ((Double, Double) -> Void)? = nil,
          onExit: @escaping () -> Void) {
@@ -115,6 +121,7 @@ struct MPVPlayerScreen: View {
         self.qualities = qualities
         self.captions = captions
         self.audioTracks = audioTracks
+        self.sponsorSegments = sponsorSegments
         self.onPlaybackTick = onPlaybackTick
         self.onProgress = onProgress
         self.onExit = onExit
@@ -141,6 +148,7 @@ struct MPVPlayerScreen: View {
 
             if buffering && !scrubMode { ProgressView().scaleEffect(1.6).tint(.white) }
             skipHintOverlay
+            sponsorToastOverlay
 
             if controlsVisible {
                 controlBar
@@ -378,6 +386,7 @@ struct MPVPlayerScreen: View {
         isPaused = c.isPaused
         c.setPanEnabled(scrubMode) // swipe only scrubs while unlocked
         NowPlaying.shared.update(elapsed: currentTime, duration: duration, isPaused: isPaused)
+        skipSponsorIfNeeded()
 
         // Screen-time only accrues while video is genuinely playing — not paused, not
         // buffering, not scrubbing, and not sitting in a menu.
@@ -401,6 +410,54 @@ struct MPVPlayerScreen: View {
         holder.controller?.togglePause()
         isPaused.toggle()
         poke()
+    }
+
+    // MARK: - SponsorBlock
+
+    /// Jumps past a sponsor segment when playback reaches one, and says what it skipped.
+    private func skipSponsorIfNeeded() {
+        // Never fight a manual scrub, and don't act on live streams.
+        guard !sponsorSegments.isEmpty, !scrubMode, !isLive, duration > 0 else { return }
+        guard let segment = sponsorSegments.first(where: { $0.contains(currentTime) }),
+              segment.id != lastSkippedSegmentID else { return }
+
+        lastSkippedSegmentID = segment.id
+        holder.controller?.seek(to: segment.end)
+        currentTime = segment.end
+        showSponsorToast(segment.category)
+    }
+
+    private func showSponsorToast(_ category: SponsorCategory) {
+        withAnimation(.easeOut(duration: 0.15)) { sponsorToast = category.title }
+        sponsorToastTask?.cancel()
+        sponsorToastTask = Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if !Task.isCancelled {
+                withAnimation(.easeOut(duration: 0.3)) { sponsorToast = nil }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var sponsorToastOverlay: some View {
+        if let sponsorToast {
+            VStack {
+                HStack(spacing: 12) {
+                    Image(systemName: "forward.end.alt.fill")
+                    Text("Skipped \(sponsorToast.lowercased())")
+                        .font(.callout.weight(.medium))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 26)
+                .padding(.vertical, 14)
+                .background(Capsule().fill(.black.opacity(0.75)))
+                .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 1))
+                .padding(.top, 120)
+                Spacer()
+            }
+            .transition(.opacity)
+            .allowsHitTesting(false)
+        }
     }
 
     // MARK: - Tap to skip

@@ -19,8 +19,21 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(preferHighQuality, forKey: Keys.highQuality) }
     }
 
+    /// Skip sponsor segments via SponsorBlock.
+    @Published var sponsorBlockEnabled: Bool {
+        didSet { UserDefaults.standard.set(sponsorBlockEnabled, forKey: Keys.sponsorBlock) }
+    }
+    /// Which SponsorBlock categories to skip.
+    @Published var sponsorCategories: Set<SponsorCategory> {
+        didSet {
+            UserDefaults.standard.set(sponsorCategories.map(\.rawValue), forKey: Keys.sponsorCategories)
+        }
+    }
+
     private enum Keys {
         static let server = "futube.serverURL"
+        static let sponsorBlock = "ftube.sponsorBlockEnabled"
+        static let sponsorCategories = "ftube.sponsorCategories"
         static let proxy = "futube.proxyStreams"
         static let height = "futube.preferredHeight"
         static let highQuality = "futube.preferHighQuality"
@@ -45,6 +58,12 @@ final class AppSettings: ObservableObject {
         proxyStreams = defaults.object(forKey: Keys.proxy) as? Bool ?? false
         preferredHeight = defaults.object(forKey: Keys.height) as? Int ?? 1080
         preferHighQuality = defaults.object(forKey: Keys.highQuality) as? Bool ?? false
+        sponsorBlockEnabled = defaults.object(forKey: Keys.sponsorBlock) as? Bool ?? true
+        if let raw = defaults.array(forKey: Keys.sponsorCategories) as? [String] {
+            sponsorCategories = Set(raw.compactMap(SponsorCategory.init(rawValue:)))
+        } else {
+            sponsorCategories = Set(SponsorCategory.allCases.filter(\.skippedByDefault))
+        }
 
         // One-time migration: default playback to DIRECT (proxy off). Routing streams through
         // the server proved unreliable/slow; direct YouTube CDN playback is faster on a home

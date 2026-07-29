@@ -83,6 +83,30 @@ struct OptionsView: View {
 
                 }
 
+                Section("SponsorBlock") {
+                    Toggle(isOn: $settings.sponsorBlockEnabled) {
+                        VStack(alignment: .leading) {
+                            Text("Skip sponsor segments")
+                            Text("Community-submitted timestamps from sponsor.ajay.app. fTube asks using a hashed prefix of the video id, so the server is never told which video you're watching.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if settings.sponsorBlockEnabled {
+                        ForEach(SponsorCategory.allCases, id: \.self) { category in
+                            Toggle(isOn: binding(for: category)) {
+                                VStack(alignment: .leading) {
+                                    Text(category.title)
+                                    Text(category.detail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Section("About") {
                     LabeledContent("App", value: "fTube")
                     LabeledContent("Version", value: "1.0")
@@ -95,6 +119,20 @@ struct OptionsView: View {
         }
         .onAppear { serverDraft = settings.serverURLString }
         .sheet(isPresented: $showParental) { ParentalControlsView() }
+    }
+
+    /// Toggle for one SponsorBlock category.
+    private func binding(for category: SponsorCategory) -> Binding<Bool> {
+        Binding(
+            get: { settings.sponsorCategories.contains(category) },
+            set: { isOn in
+                if isOn {
+                    settings.sponsorCategories.insert(category)
+                } else {
+                    settings.sponsorCategories.remove(category)
+                }
+            }
+        )
     }
 
     @ViewBuilder

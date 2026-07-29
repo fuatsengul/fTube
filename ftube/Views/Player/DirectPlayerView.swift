@@ -14,6 +14,8 @@ struct DirectPlayerView: View {
     @State private var phase: Phase = .loading
     @State private var outOfTime = false
 
+    @State private var sponsorSegments: [SponsorSegment] = []
+
     enum Phase {
         case loading
         case ready(MPVSource, detailed: Video, qualities: [PlayerQuality], captions: [Caption], audioTracks: [AudioTrack])
@@ -42,6 +44,7 @@ struct DirectPlayerView: View {
                         qualities: qualities,
                         captions: captions,
                         audioTracks: audioTracks,
+                        sponsorSegments: sponsorSegments,
                         onPlaybackTick: { seconds in
                             screenTime.addPlaybackTime(seconds)
                             if screenTime.isExhausted {
@@ -67,6 +70,27 @@ struct DirectPlayerView: View {
                 return
             }
             await resolve()
+        }
+        // Fetched alongside the video so a slow (or down) SponsorBlock never delays playback.
+        .task { await loadSponsorSegments() }
+    }
+
+    private func loadSponsorSegments() async {
+        guard settings.sponsorBlockEnabled, !settings.sponsorCategories.isEmpty else { return }
+        do {
+            let found = try await SponsorBlockAPI.segments(
+                videoID: video.id,
+                categories: settings.sponsorCategories
+            )
+            guard !Task.isCancelled else { return }
+            sponsorSegments = found
+            if !found.isEmpty {
+                FTLog("sponsorblock: \(found.count) segment(s) for \(video.id)")
+            }
+        } catch {
+            // Purely optional — a failure here should never interrupt watching.
+            guard !error.isCancellation else { return }
+            FTLog("sponsorblock failed: \(error.localizedDescription)")
         }
     }
 
