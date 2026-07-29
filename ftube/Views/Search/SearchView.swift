@@ -6,15 +6,16 @@ struct SearchView: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var coordinator: PlaybackCoordinator
 
-    @StateObject private var model = SearchResultsModel()
-    @State private var searchTask: Task<Void, Never>?
+    // Plain `@State`, not `@StateObject`: this view must NOT observe the model. Re-rendering
+    // here replaces the hosted results controller, which resets the keyboard's focus to the
+    // first key — only the results view itself should react to model changes.
+    @State private var model = SearchResultsModel()
 
     /// On a kids profile, results are restricted to the channels a parent approved.
     private var isChild: Bool { profiles.current?.isChild ?? false }
 
     var body: some View {
         TVSearchContainer(
-            model: model,
             placeholder: "Search videos",
             onQueryChanged: scheduleSearch
         ) {
@@ -32,7 +33,7 @@ struct SearchView: View {
 
     private func scheduleSearch(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        searchTask?.cancel()
+        model.searchTask?.cancel()
         model.query = trimmed
         guard !trimmed.isEmpty else {
             model.videos = []
@@ -40,7 +41,7 @@ struct SearchView: View {
             model.isSearching = false
             return
         }
-        searchTask = Task {
+        model.searchTask = Task {
             // Let typing settle before hitting the server.
             try? await Task.sleep(nanoseconds: 600_000_000)
             if Task.isCancelled { return }

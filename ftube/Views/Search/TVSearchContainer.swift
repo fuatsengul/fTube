@@ -8,6 +8,10 @@ final class SearchResultsModel: ObservableObject {
     @Published var isSearching = false
     @Published var message: String?
     @Published var query = ""
+
+    /// Held here rather than in `@State` so starting a search doesn't re-render the search
+    /// screen — that reassigns the results controller and resets keyboard focus.
+    var searchTask: Task<Void, Never>?
 }
 
 /// Apple TV's native search: the system keyboard down the left, results to the right.
@@ -16,8 +20,10 @@ final class SearchResultsModel: ObservableObject {
 /// The important part is that the results live in their *own* view controller — updating them
 /// can't relayout the search bar or keyboard, which is what corrupted typing when the whole
 /// screen was one SwiftUI view driven by `.searchable`.
+/// Note: this deliberately does *not* observe the results model. Observing it would re-render
+/// the representable on every keystroke, replacing the hosted results view and knocking the
+/// keyboard's focus back to the first key.
 struct TVSearchContainer<Results: View>: UIViewControllerRepresentable {
-    @ObservedObject var model: SearchResultsModel
     let placeholder: String
     /// Called (debounced) as the query changes.
     let onQueryChanged: (String) -> Void
