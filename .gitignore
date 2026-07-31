@@ -13,3 +13,6 @@ ftube.xcodeproj/
 .swiftpm/
 .build/
 Packages/
+
+# Local signing team (not committed)
+scripts/team.txt

@@ -40,6 +40,11 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>fTube connects to your Invidious server on the local network to load and play videos.</string>
+	<string>fTube connects to your Invidious server on the local network to load and play videos, and lets you send links to it from your phone or browser.</string>
+	<!-- fTube advertises its own "send a link here" server so other devices can find it. -->
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ftube._tcp</string>
+	</array>
 </dict>
 </plist>

@@ -3,6 +3,7 @@ import SwiftUI
 struct OptionsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var profiles: ProfileStore
+    @ObservedObject private var remote = RemoteServer.shared
     @State private var serverDraft = ""
     @State private var connectionState: ConnectionState = .unknown
     @State private var showParental = false
@@ -81,6 +82,27 @@ struct OptionsView: View {
                         }
                     }
 
+                }
+
+                Section("Send from Phone or Browser") {
+                    Toggle(isOn: $settings.remoteEnabled) {
+                        VStack(alignment: .leading) {
+                            Text("Accept links over the network")
+                            Text("Open the address below on any device on this network and paste a YouTube link to play it here. Only works while fTube is on screen, and never on a kids profile.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if settings.remoteEnabled {
+                        if let address = remote.addressText, remote.isRunning {
+                            LabeledContent("Address") {
+                                Text(address).font(.system(.body, design: .monospaced))
+                            }
+                        } else {
+                            Text("Starting…").foregroundStyle(.secondary)
+                        }
+                    }
                 }
 
                 Section("SponsorBlock") {

@@ -8,8 +8,8 @@ final class PlaybackCoordinator: ObservableObject {
     /// Set to push a channel's video list over the current tab.
     @Published var channel: Channel?
 
-    func play(_ video: Video) {
-        session = PlaybackSession(video: video)
+    func play(_ video: Video, startAt: Double? = nil) {
+        session = PlaybackSession(video: video, startAt: startAt)
     }
 
     func openChannel(id: String, name: String) {
@@ -20,6 +20,8 @@ final class PlaybackCoordinator: ObservableObject {
 struct PlaybackSession: Identifiable {
     let id = UUID()
     let video: Video
+    /// Only set for links pushed with a timestamp; otherwise the saved resume position wins.
+    var startAt: Double?
 }
 
 /// Swiftfin-style top tab bar. Adults get the full set; kids profiles get a reduced set with
@@ -28,6 +30,8 @@ struct RootTabView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var profiles: ProfileStore
     @StateObject private var coordinator = PlaybackCoordinator()
+    @ObservedObject private var remote = RemoteServer.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     private var isChild: Bool { profiles.current?.isChild ?? false }
 
@@ -80,7 +84,7 @@ struct RootTabView: View {
         }
         .environmentObject(coordinator)
         .fullScreenCover(item: $coordinator.session) { session in
-            DirectPlayerView(video: session.video)
+            DirectPlayerView(video: session.video, startOverride: session.startAt)
                 .ignoresSafeArea()
         }
         .fullScreenCover(item: $coordinator.channel) { channel in
@@ -96,6 +100,51 @@ struct RootTabView: View {
                 let id = args[i + 1]
                 coordinator.play(Video(id: id, title: "Autoplay Test", author: "", authorID: "", lengthSeconds: 0))
             }
+            syncRemoteServer()
+        }
+        // A kids profile must never be remote-controllable: a link pushed from a phone would
+        // otherwise sail straight past the approved-channel allowlist.
+        .onChange(of: isChild) { _, _ in syncRemoteServer() }
+        .onChange(of: settings.remoteEnabled) { _, _ in syncRemoteServer() }
+        // tvOS closes our listening socket while the app is off screen, and it never comes back
+        // on its own — so rebuild it every time we return to the foreground.
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: remote.resume()
+            case .background: remote.suspend()
+            default: break   // .inactive is transient; tearing down there just causes churn
+            }
+        }
+        // A link arrived from the web page or a browser extension.
+        .onChange(of: remote.request) { _, request in
+            guard let request else { return }
+            remote.request = nil
+            Task { await playRemote(request) }
+        }
+    }
+
+    /// The server runs only when it's switched on *and* an adult profile is active.
+    private func syncRemoteServer() {
+        remote.isAccepting = !isChild
+        remote.setEnabled(settings.remoteEnabled && !isChild)
+    }
+
+    /// Turns a pushed video id into real playback. The id alone is enough to start, but
+    /// fetching details first means the player, history and Now Playing get a proper title.
+    private func playRemote(_ request: RemotePlayRequest) async {
+        let start = request.startSeconds.map(Double.init)
+        let placeholder = Video(id: request.videoID, title: "Loading…",
+                                author: "", authorID: "", lengthSeconds: 0)
+        guard let api = settings.api else {
+            coordinator.play(placeholder, startAt: start)
+            return
+        }
+        do {
+            let details = try await api.videoDetails(id: request.videoID)
+            coordinator.play(details.video, startAt: start)
+        } catch {
+            FTLog("remote: couldn't load \(request.videoID) — \(error.localizedDescription)")
+            coordinator.play(placeholder, startAt: start)   // let the player try anyway
         }
     }
 }

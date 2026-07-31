@@ -30,10 +30,18 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// Run the little web server that lets you push a link from a phone or browser.
+    /// Starting and stopping it is `RootTabView`'s job — it also has to weigh the active
+    /// profile, and two places driving the listener is how it ended up staying down.
+    @Published var remoteEnabled: Bool {
+        didSet { UserDefaults.standard.set(remoteEnabled, forKey: Keys.remote) }
+    }
+
     private enum Keys {
         static let server = "futube.serverURL"
         static let sponsorBlock = "ftube.sponsorBlockEnabled"
         static let sponsorCategories = "ftube.sponsorCategories"
+        static let remote = "ftube.remoteEnabled"
         static let proxy = "futube.proxyStreams"
         static let height = "futube.preferredHeight"
         static let highQuality = "futube.preferHighQuality"
@@ -59,6 +67,7 @@ final class AppSettings: ObservableObject {
         preferredHeight = defaults.object(forKey: Keys.height) as? Int ?? 1080
         preferHighQuality = defaults.object(forKey: Keys.highQuality) as? Bool ?? false
         sponsorBlockEnabled = defaults.object(forKey: Keys.sponsorBlock) as? Bool ?? true
+        remoteEnabled = defaults.object(forKey: Keys.remote) as? Bool ?? true
         if let raw = defaults.array(forKey: Keys.sponsorCategories) as? [String] {
             sponsorCategories = Set(raw.compactMap(SponsorCategory.init(rawValue:)))
         } else {

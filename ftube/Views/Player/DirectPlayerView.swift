@@ -5,6 +5,8 @@ import SwiftUI
 /// (H.264 video + AAC audio) and native HLS for live streams, plus quality & subtitle menus.
 struct DirectPlayerView: View {
     let video: Video
+    /// Start time from a pushed link's `?t=` — takes precedence over the saved resume position.
+    var startOverride: Double?
 
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var library: Library
@@ -109,7 +111,9 @@ struct DirectPlayerView: View {
             }
             // Start on the original-language audio when the video offers dubs, and pick up
             // where this profile left off.
-            let resumeAt = detailedVideo.isLive ? 0 : (library.resumePosition(for: video.id) ?? 0)
+            let resumeAt = detailedVideo.isLive
+                ? 0
+                : (startOverride ?? library.resumePosition(for: video.id) ?? 0)
             let audioURL = detailedVideo.isLive ? source.audioURL : (audioTracks.first?.url ?? source.audioURL)
             source = MPVSource(videoURL: source.videoURL, audioURL: audioURL,
                                label: source.label, isLive: source.isLive, startAt: resumeAt)

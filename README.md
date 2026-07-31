@@ -37,7 +37,8 @@ inspired by the interfaces of [Swiftfin](https://github.com/jellyfin/Swiftfin) a
 - **Continue where you left off** — playback position is remembered per profile, resumed
   automatically, and shown as a progress bar on each card.
 - **Search** YouTube via Invidious and play with one click — straight into playback, no detail
-  page. Uses tvOS's native search (keyboard beside results).
+  page. Uses tvOS's native search screen (system keyboard down the left, results to the right),
+  hosted so that typing never disturbs the keyboard's focus.
 - **Channels** — follow/unfollow channels and browse their videos.
 - **History & Saved** — long‑press any video to Save it, follow its channel, or approve that
   channel for kids.
@@ -50,6 +51,21 @@ inspired by the interfaces of [Swiftfin](https://github.com/jellyfin/Swiftfin) a
   10s, keep tapping to escalate to 30/60/120).
 - **Quality, audio and subtitle selection** — quality listed with **resolution · fps · codec**,
   audio language for videos with dubs (original selected by default), and subtitle tracks.
+- **Send a link from your phone or browser** — fTube runs a tiny web server on the Apple TV.
+  Open `http://<apple-tv-ip>:8090` on anything on the same network, paste a YouTube link, and it
+  plays — no more typing searches with the remote. There are also **Chrome and Firefox
+  extensions** ([`extension/`](extension/)) that push the page you're on with one click or a
+  right‑click. Links with a `?t=` timestamp start at that point. Turn it on in Options; it's
+  never available on a kids profile, which would otherwise walk straight past the approved‑channel
+  allowlist. **tvOS suspends backgrounded apps, so this only answers while fTube is on screen.**
+- **SponsorBlock** — skips community‑flagged segments (sponsors, self‑promotion, subscribe
+  reminders and non‑music sections by default; intros, outros, recaps and filler available too)
+  with a brief "Skipped sponsor" toast. It uses SponsorBlock's **privacy‑preserving hash‑prefix
+  endpoint**: only the first four hex characters of `SHA‑256(videoID)` leave the device, so the
+  server sees a bucket of thousands of videos instead of the one you're watching, and the list is
+  filtered locally. Segments are fetched in parallel with the video, so a slow or unavailable
+  SponsorBlock never delays playback; skipping stands down while you're scrubbing and on live
+  streams. Categories are toggleable in Options.
 - **Now Playing** — publishes to `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`, so playback
   appears in Control Centre and on the iPhone Remote (mpv doesn't do this for free the way
   `AVPlayer` does).
@@ -81,19 +97,52 @@ To build to a device from the command line, set your Apple Developer **Team ID**
 xcodebuild -scheme ftube -destination 'platform=tvOS,name=Your Apple TV' -allowProvisioningUpdates build
 ```
 
+### Redeploying (the 7‑day problem)
+
+A **free** Apple developer account signs apps with a provisioning profile that expires after
+**7 days** — a paid account gets a year. The app stays installed but stops launching, and the only
+fix is to re‑sign and reinstall from a Mac. [`scripts/deploy.sh`](scripts/deploy.sh) does that in
+one step: it finds your signing team and your Apple TV, builds Release, installs over the network
+and launches the app.
+
+```bash
+./scripts/deploy.sh              # build, install, launch
+./scripts/deploy.sh --dry-run    # just check tooling, team and device
+```
+
+For a double‑click version, symlink the wrapper to your Desktop:
+
+```bash
+ln -s "$PWD/scripts/Deploy fTube.command" ~/Desktop/
+```
+
+Reinstalling over the top is an **upgrade** — the bundle id doesn't change, so profiles, history,
+saved videos and settings survive. Deleting the app on the Apple TV first would wipe all of it.
+
+The team id comes from `$FTUBE_TEAM_ID`, then `scripts/team.txt` (gitignored), then your keychain.
+
 ## Configuration
 
 Open **Options** in the app and set your Invidious server (a few public presets are provided).
 There's also a resolution cap, a "proxy through server" toggle (off = play directly from YouTube's
-CDN, usually faster on a home network), and version info. On tvOS, settings and history are stored
-in `UserDefaults` — the durable local store on that platform.
+CDN, usually faster on a home network), **SponsorBlock** (on by default, with a switch per segment
+category), parental controls, and version info. On tvOS, settings and history are stored in
+`UserDefaults` — the durable local store on that platform.
 
 ## Architecture (brief)
 
-- **UI:** SwiftUI, one `TabView` with five tabs; a shared `PlaybackCoordinator` presents the player
-  full‑screen from any tab.
-- **API:** a small self‑contained [Invidious REST client](futube/Services/InvidiousAPI.swift)
-  (`/trending`, `/search`, `/videos/{id}`, `/channels/{id}/videos`) — no third‑party networking.
+- **UI:** SwiftUI, one `TabView` with up to six tabs (fewer on a kids profile); a shared
+  `PlaybackCoordinator` presents the player full‑screen from any tab. Search is the one exception:
+  it wraps UIKit's `UISearchContainerViewController` inside a `UINavigationController`, which is
+  what gives the on‑screen keyboard a working focus environment on tvOS.
+- **API:** a small self‑contained [Invidious REST client](ftube/Services/InvidiousAPI.swift)
+  (`/trending`, `/search`, `/videos/{id}`, `/channels/{id}/videos`) plus a
+  [SponsorBlock client](ftube/Services/SponsorBlock.swift) — no third‑party networking.
+- **Remote:** [`RemoteServer`](ftube/Services/RemoteServer.swift) is ~200 lines of HTTP/1.1 on
+  `Network.framework` (`GET /`, `GET /status`, `POST /play`), advertised over Bonjour as
+  `_ftube._tcp`. Pasted links are reduced to a video id by
+  [`YouTubeLink`](ftube/Services/YouTubeLink.swift), which handles watch URLs, `youtu.be`,
+  Shorts, embeds and bare ids.
 - **Playback:** [MPVKit](https://github.com/mpvkit/MPVKit) (libmpv + FFmpeg) rendered into a
   `CAMetalLayer` via MoltenVK; the minimal Metal player is adapted from MPVKit's tvOS demo.
 - **Storage:** profiles, per‑profile history / saved / followed channels / resume positions, and
@@ -104,6 +153,7 @@ in `UserDefaults` — the durable local store on that platform.
 
 - **[Invidious](https://invidious.io)** — the API that makes this possible.
 - **[MPVKit](https://github.com/mpvkit/MPVKit)** / **[mpv](https://mpv.io)** — the playback engine.
+- **[SponsorBlock](https://sponsor.ajay.app)** — the community‑submitted segment database.
 - **[Swiftfin](https://github.com/jellyfin/Swiftfin)** — UI/interaction inspiration.
 - **[Yattee](https://github.com/yattee/yattee)** — the reference for an Invidious client and for
   using mpv on Apple platforms.
@@ -111,8 +161,9 @@ in `UserDefaults` — the durable local store on that platform.
 ## How it was built
 
 fTube was designed and written collaboratively with **[Claude Code](https://claude.com/claude-code)**
-(Anthropic's Claude, Opus 4.8) — from the initial Invidious client and SwiftUI interface through the
-switch to mpv/MPVKit for reliable 1080p playback, the custom player controls, and this release. It
+(Anthropic's Claude, Opus 4.8 and 5) — from the initial Invidious client and SwiftUI interface
+through the switch to mpv/MPVKit for reliable 1080p playback, the custom player controls,
+SponsorBlock, and this release. It
 was very much a pair‑programming effort: a human deciding what to build and how it should feel, and
 Claude doing much of the implementation, debugging, and on‑device iteration.
 
