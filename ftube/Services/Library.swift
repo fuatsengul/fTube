@@ -128,8 +128,22 @@ final class Library: ObservableObject {
         persistHistory()
     }
 
+    /// Forget one watch: the history entry and the position it was left at, so it doesn't
+    /// reappear under "Continue Watching" or resume half-way if it's ever watched again.
+    func removeFromHistory(_ video: Video) {
+        guard profileID != nil else { return }
+        history.removeAll { $0.id == video.id }
+        clearResume(videoID: video.id)
+        persistHistory()
+    }
+
+    /// Wipes history *and* every saved playback position — "clear" should leave nothing behind.
     func clearHistory() {
         history = []
+        if let profileID {
+            resumePositions = [:]
+            defaults.set(resumePositions, forKey: Self.resumeKey(profileID))
+        }
         persistHistory()
     }
 

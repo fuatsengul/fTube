@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Play on fTube</title>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      width: 20rem; margin: 0; padding: 1rem;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #ffffff; color: #1c1c1e;
+    }
+    @media (prefers-color-scheme: dark) {
+      body { background: #1c1c1e; color: #f2f2f7; }
+      input { background: #2c2c2e !important; border-color: #3a3a3c !important; color: inherit; }
+      .video { background: #2c2c2e !important; }
+    }
+    h1 { margin: 0 0 0.75rem; font-size: 1rem; letter-spacing: -0.01em; }
+    h1 span { color: #ff3b30; }
+    .video {
+      padding: 0.625rem 0.75rem; border-radius: 0.5rem; background: #f2f2f7;
+      font-size: 0.8125rem; word-break: break-all; margin-bottom: 0.75rem;
+    }
+    .muted { color: #8e8e93; }
+    label { display: block; font-size: 0.75rem; color: #8e8e93; margin-bottom: 0.25rem; }
+    input {
+      width: 100%; padding: 0.5rem 0.625rem; border-radius: 0.5rem;
+      border: 1px solid #d1d1d6; background: #fff; font-size: 0.875rem; font-family: inherit;
+    }
+    button {
+      width: 100%; margin-top: 0.75rem; padding: 0.625rem;
+      border: 0; border-radius: 0.5rem; background: #ff3b30; color: #fff;
+      font-size: 0.9375rem; font-weight: 600; font-family: inherit; cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: default; }
+    #status { margin-top: 0.625rem; min-height: 1.25rem; font-size: 0.8125rem; text-align: center; }
+    .ok { color: #34c759; }
+    .err { color: #ff3b30; }
+  </style>
+</head>
+<body>
+  <h1>Play on f<span>Tube</span></h1>
+
+  <div class="video" id="video"><span class="muted">Looking at this tab…</span></div>
+
+  <label for="address">Apple TV address</label>
+  <input id="address" type="text" placeholder="192.168.1.42:8090"
+         autocomplete="off" autocapitalize="off" spellcheck="false">
+
+  <button id="send" disabled>Play on Apple TV</button>
+  <div id="status"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -12,6 +12,22 @@ final class SearchResultsModel: ObservableObject {
     /// Held here rather than in `@State` so starting a search doesn't re-render the search
     /// screen — that reassigns the results controller and resets keyboard focus.
     var searchTask: Task<Void, Never>?
+
+    /// Identifies the newest search, so a slower earlier one can't write over it.
+    private(set) var searchGeneration = 0
+
+    func beginSearch() -> Int {
+        searchGeneration += 1
+        message = nil
+        isSearching = true
+        return searchGeneration
+    }
+
+    /// Only the newest search is allowed to put the spinner away.
+    func finishSearch(_ token: Int) {
+        guard token == searchGeneration else { return }
+        isSearching = false
+    }
 }
 
 /// Apple TV's native search: the system keyboard down the left, results to the right.

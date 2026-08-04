@@ -54,9 +54,10 @@ struct SearchView: View {
             model.message = "Set an Invidious server in Options."
             return
         }
-        model.isSearching = true
-        model.message = nil
-        defer { model.isSearching = false }
+        // Tokenised so a search that's been superseded can't clear the spinner out from under
+        // the one that replaced it — that flipped `isSearching` back and forth mid-type.
+        let token = model.beginSearch()
+        defer { model.finishSearch(token) }
         do {
             let found: [Video]
             if isChild {
@@ -65,8 +66,12 @@ struct SearchView: View {
             } else {
                 found = try await api.search(text)
             }
-            guard !Task.isCancelled else { return }
-            model.videos = found
+            guard !Task.isCancelled, token == model.searchGeneration else { return }
+            // Invidious can return the same video more than once across result sections, and
+            // duplicate ids in a `ForEach` make SwiftUI rebuild rows unpredictably — which is
+            // the grid flickering and jumping under the focus engine.
+            var seen = Set<String>()
+            model.videos = found.filter { seen.insert($0.id).inserted }
         } catch {
             guard !Task.isCancelled, !error.isCancellation else { return }
             model.message = error.localizedDescription
@@ -81,27 +86,64 @@ struct SearchResultsGrid: View {
     @EnvironmentObject private var coordinator: PlaybackCoordinator
 
     private var isChild: Bool { profiles.current?.isChild ?? false }
-    private static let cardWidth: CGFloat = 340
+
+    // Cards size themselves to the space available, between these bounds. tvOS collapses the
+    // search bar and keyboard once you move into the results, and the grid takes the room:
+    // wide enough for five columns and it uses five.
+    private static let minCardWidth: CGFloat = 290
+    private static let maxCardWidth: CGFloat = 380
+    private static let spacing: CGFloat = 40
+    private static let padding: CGFloat = 40
+    private static let maxColumns = 5
+    private static let minColumns = 3
 
     var body: some View {
-        ScrollView {
-            if !model.videos.isEmpty {
-                let columns = Array(
-                    repeating: GridItem(.flexible(maximum: Self.cardWidth), spacing: 40),
-                    count: 3
-                )
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 34) {
+        GeometryReader { geometry in
+            let layout = Self.layout(for: geometry.size.width)
+
+            ScrollView {
+                LazyVGrid(columns: layout.columns, alignment: .leading, spacing: 34) {
                     ForEach(model.videos) { video in
-                        VideoCard(video: video, width: Self.cardWidth) { coordinator.play(video) }
+                        VideoCard(video: video, width: layout.cardWidth) { coordinator.play(video) }
                     }
                 }
-                .padding(40)
-                .opacity(model.isSearching ? 0.55 : 1)
-            } else {
-                emptyState
-                    .frame(maxWidth: .infinity, minHeight: 500)
+                .padding(Self.padding)
+                // Keeps left/right moves inside the results instead of letting every step near
+                // an edge escape upward and drag the search bar back onto the screen.
+                .focusSection()
+            }
+            // The column count must not change while the search chrome animates: a relayout
+            // mid-move is what makes walking the grid feel like it's fighting back.
+            .animation(nil, value: layout.cardWidth)
+            // An overlay rather than an `if/else` around the grid: swapping the scroll view out
+            // for a message changes the view's identity, which drops focus and snaps the scroll
+            // position back to the top. Keeping one stable container avoids that jump.
+            .overlay {
+                if model.videos.isEmpty {
+                    emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
+    }
+
+    /// Picks a column count for the available width, then divides the leftover space evenly so
+    /// the row fills it exactly.
+    private static func layout(for width: CGFloat) -> (columns: [GridItem], cardWidth: CGFloat) {
+        // Snapped to a coarse step first. The search chrome sliding in and out sweeps the width
+        // through every intermediate value, and recomputing the grid on each of those frames is
+        // what churns the layout while you're trying to move through it.
+        let settled = (width / 160).rounded(.down) * 160
+        let usable = max(settled - padding * 2, minCardWidth)
+        // How many minimum-width cards fit, counting the gaps between them.
+        let fitting = Int((usable + spacing) / (minCardWidth + spacing))
+        let count = min(max(fitting, minColumns), maxColumns)
+
+        let cardWidth = min((usable - spacing * CGFloat(count - 1)) / CGFloat(count), maxCardWidth)
+        let columns = Array(
+            repeating: GridItem(.fixed(cardWidth), spacing: spacing, alignment: .topLeading),
+            count: count
+        )
+        return (columns, cardWidth)
     }
 
     @ViewBuilder

@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Play on fTube",
+  "version": "1.0",
+  "description": "Send the YouTube video you're watching to fTube on your Apple TV.",
+
+  "permissions": ["storage", "contextMenus", "activeTab", "notifications"],
+
+  "//host_permissions": "The Apple TV's address is configured by the user, so it can't be listed literally. Local addresses are http, never https.",
+  "host_permissions": ["http://*/*"],
+
+  "//background": "Chrome uses service_worker and ignores scripts; Firefox does the reverse. One manifest, both browsers.",
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Play on fTube",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ftube@localhost",
+      "strict_min_version": "115.0"
+    }
+  }
+}

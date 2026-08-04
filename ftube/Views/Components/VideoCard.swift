@@ -76,6 +76,17 @@ struct VideoCard: View {
                 }
             }
 
+            // Offered wherever a watched video turns up — History, but also "Continue Watching"
+            // and "Because you watched…" on Home, which is usually where you notice the one
+            // you'd rather forget.
+            if library.history.contains(where: { $0.id == video.id }) {
+                Button(role: .destructive) {
+                    library.removeFromHistory(video)
+                } label: {
+                    Label("Remove from History", systemImage: "clock.badge.xmark")
+                }
+            }
+
             if !video.authorID.isEmpty {
                 let channel = Channel(id: video.authorID, name: video.author,
                                       thumbnailURL: video.authorThumbnailURL)
