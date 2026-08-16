@@ -127,15 +127,42 @@ struct SearchResultsGrid: View {
         count: columnCount
     )
 
+    /// Videos grouped into fixed rows. Rows are built eagerly and keyed by their first video,
+    /// so a card's view is never destroyed while it holds focus.
+    private var rows: [(id: String, videos: [Video])] {
+        stride(from: 0, to: model.videos.count, by: Self.columnCount).map { start in
+            let slice = Array(model.videos[start ..< min(start + Self.columnCount, model.videos.count)])
+            return (id: slice.first?.id ?? "row\(start)", videos: slice)
+        }
+    }
+
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 34) {
-                ForEach(model.videos) { video in
-                    VideoCard(video: video, width: Self.cardWidth) { coordinator.play(video) }
-                        .onAppear {
-                            // Page in more once the last card comes into view.
-                            if video.id == model.videos.last?.id { model.loadMore?() }
+            // Deliberately a plain VStack of HStacks rather than a LazyVGrid. A lazy grid
+            // creates and destroys cards as they scroll, and when the focused card is destroyed
+            // tvOS moves focus elsewhere — the grid appearing to jump to another row.
+            VStack(alignment: .leading, spacing: 34) {
+                ForEach(rows, id: \.id) { row in
+                    HStack(alignment: .top, spacing: Self.spacing) {
+                        ForEach(row.videos) { video in
+                            VideoCard(video: video, width: Self.cardWidth) { coordinator.play(video) }
                         }
+                    }
+                }
+
+                // Paging is an explicit button. Appending as the last card scrolls into view
+                // mutates the list mid-move, which also disturbs focus.
+                if model.canLoadMore {
+                    Button {
+                        model.loadMore?()
+                    } label: {
+                        Label(model.isLoadingMore ? "Loading…" : "Show more results",
+                              systemImage: "arrow.down.circle")
+                            .padding(.horizontal, 30).padding(.vertical, 16)
+                    }
+                    .buttonStyle(.card)
+                    .disabled(model.isLoadingMore)
+                    .padding(.top, 12)
                 }
             }
             .padding(Self.padding)
