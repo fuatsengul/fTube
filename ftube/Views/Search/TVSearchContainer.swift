@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Results shared between the UIKit search controller and the hosted SwiftUI grid.
+/// Results shared between the search screen and the UIKit results grid.
 @MainActor
 final class SearchResultsModel: ObservableObject {
     @Published var videos: [Video] = []
@@ -17,7 +17,7 @@ final class SearchResultsModel: ObservableObject {
     var page = 1
     var canLoadMore = false
     var isLoadingMore = false
-    /// Set by SearchView; called when the grid reaches its last card.
+    /// Set by SearchView; called when the grid nears its end.
     var loadMore: (() -> Void)?
 
     /// Identifies the newest search, so a slower earlier one can't write over it.
@@ -25,52 +25,54 @@ final class SearchResultsModel: ObservableObject {
 
     func beginSearch() -> Int {
         searchGeneration += 1
-        message = nil
         isSearching = true
+        message = nil
         return searchGeneration
     }
 
-    /// Only the newest search is allowed to put the spinner away.
     func finishSearch(_ token: Int) {
         guard token == searchGeneration else { return }
         isSearching = false
     }
 }
 
-/// Apple TV's native search: the system keyboard down the left, results to the right.
+/// Apple TV's native search: the system keyboard alongside results.
 ///
-/// This wraps `UISearchContainerViewController`, which is what Apple's own Search app uses.
-/// The important part is that the results live in their *own* view controller — updating them
-/// can't relayout the search bar or keyboard, which is what corrupted typing when the whole
-/// screen was one SwiftUI view driven by `.searchable`.
-/// Note: this deliberately does *not* observe the results model. Observing it would re-render
-/// the representable on every keystroke, replacing the hosted results view and knocking the
-/// keyboard's focus back to the first key.
-struct TVSearchContainer<Results: View>: UIViewControllerRepresentable {
+/// Both halves are UIKit. The results are a `UICollectionViewController` rather than hosted
+/// SwiftUI because on tvOS, SwiftUI inside a UIKit focus container hits a known focus-engine
+/// bug — items are reported as disappearing and focus lands on arbitrary neighbours, which is
+/// exactly the "grid jumps around" behaviour. Apple's own tvOS search samples use a collection
+/// view for this reason.
+struct TVSearchContainer: UIViewControllerRepresentable {
+    @ObservedObject var model: SearchResultsModel
     let placeholder: String
-    /// Called (debounced) as the query changes.
     let onQueryChanged: (String) -> Void
-    @ViewBuilder let results: () -> Results
+    let onSelect: (Video) -> Void
+    /// Fraction watched per video id, for progress bars on the cards.
+    let watchedFractions: [String: Double]
+    /// Message to show when there are no results.
+    let emptyMessage: String
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onQueryChanged: onQueryChanged)
     }
 
     func makeUIViewController(context: Context) -> UIViewController {
-        let resultsController = UIHostingController(rootView: results())
-        resultsController.view.backgroundColor = .clear
+        let results = SearchResultsCollectionViewController()
+        results.onSelect = onSelect
+        results.onReachEnd = { [weak model] in model?.loadMore?() }
+        results.watchedFractions = watchedFractions
 
-        let searchController = UISearchController(searchResultsController: resultsController)
+        let searchController = UISearchController(searchResultsController: results)
         searchController.searchResultsUpdater = context.coordinator
         searchController.obscuresBackgroundDuringPresentation = false
         searchController.searchBar.placeholder = placeholder
-        searchController.searchBar.keyboardType = .default
 
-        context.coordinator.resultsController = resultsController
+        context.coordinator.results = results
 
-        // UISearchContainerViewController is designed to be the root of a navigation
-        // controller; that's the structure Apple's own Search screen uses, and it's what gives
-        // the keyboard a proper focus environment.
+        // The search container has to be the root of a navigation controller — that's the
+        // structure Apple's own Search screen uses, and what gives the keyboard a working
+        // focus environment.
         let container = UISearchContainerViewController(searchController: searchController)
         let navigation = UINavigationController(rootViewController: container)
         navigation.isNavigationBarHidden = true
@@ -78,15 +80,15 @@ struct TVSearchContainer<Results: View>: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIViewController, context: Context) {
-        // Deliberately empty. The hosted results view observes `SearchResultsModel`, so SwiftUI
-        // re-renders it from the inside. Reassigning `rootView` here (the obvious thing to do)
-        // invalidates the hosting controller's focus environment, and tvOS then resets focus to
-        // the keyboard's first key — which made the keyboard unnavigable with a touchpad remote.
+        // Push data into the collection view directly. Nothing is rebuilt, so focus is
+        // untouched — the collection view diffs and keeps its focused cell.
+        context.coordinator.results?.watchedFractions = watchedFractions
+        context.coordinator.results?.update(videos: model.videos, status: emptyMessage)
     }
 
     @MainActor
     final class Coordinator: NSObject, UISearchResultsUpdating {
-        var resultsController: UIHostingController<Results>?
+        var results: SearchResultsCollectionViewController?
         private let onQueryChanged: (String) -> Void
 
         init(onQueryChanged: @escaping (String) -> Void) {

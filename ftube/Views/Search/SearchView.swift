@@ -6,27 +6,46 @@ struct SearchView: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var coordinator: PlaybackCoordinator
 
-    // Plain `@State`, not `@StateObject`: this view must NOT observe the model. Re-rendering
-    // here replaces the hosted results controller, which resets the keyboard's focus to the
-    // first key — only the results view itself should react to model changes.
-    @State private var model = SearchResultsModel()
+    // Safe to observe now: results live in a UIKit collection view, so an update pushes data
+    // into it rather than rebuilding a hosted SwiftUI view (which used to reset focus).
+    @StateObject private var model = SearchResultsModel()
 
     /// On a kids profile, results are restricted to the channels a parent approved.
     private var isChild: Bool { profiles.current?.isChild ?? false }
 
     var body: some View {
         TVSearchContainer(
+            model: model,
             placeholder: "Search videos",
-            onQueryChanged: scheduleSearch
-        ) {
-            // Hosted in its own view controller, so these updates never touch the keyboard.
-            SearchResultsGrid(model: model)
-                .environmentObject(settings)
-                .environmentObject(profiles)
-                .environmentObject(library)
-                .environmentObject(coordinator)
-        }
+            onQueryChanged: scheduleSearch,
+            onSelect: { coordinator.play($0) },
+            watchedFractions: watchedFractions,
+            emptyMessage: emptyMessage
+        )
         .ignoresSafeArea()
+    }
+
+    /// Progress bars on the cards come from this profile's resume positions.
+    private var watchedFractions: [String: Double] {
+        var result: [String: Double] = [:]
+        for video in model.videos {
+            if let fraction = library.watchedFraction(for: video) { result[video.id] = fraction }
+        }
+        return result
+    }
+
+    private var emptyMessage: String {
+        if model.isSearching { return "Searching…" }
+        if let message = model.message { return message }
+        if isChild && profiles.approvedChannels.isEmpty {
+            return "A grown-up needs to approve some channels first,\nin Options → Parental Controls."
+        }
+        if model.query.isEmpty {
+            return isChild
+                ? "Find videos from your \(profiles.approvedChannels.count) channels."
+                : "Search for videos — no ads, no tracking."
+        }
+        return "Nothing matches “\(model.query)”."
     }
 
     // MARK: - Searching
@@ -55,7 +74,7 @@ struct SearchView: View {
             return
         }
         // Tokenised so a search that's been superseded can't clear the spinner out from under
-        // the one that replaced it — that flipped `isSearching` back and forth mid-type.
+        // the one that replaced it.
         let token = model.beginSearch()
         defer { model.finishSearch(token) }
         do {
@@ -67,12 +86,11 @@ struct SearchView: View {
                 found = try await api.search(text)
             }
             guard !Task.isCancelled, token == model.searchGeneration else { return }
-            // Invidious can return the same video more than once across result sections, and
-            // duplicate ids in a `ForEach` make SwiftUI rebuild rows unpredictably — which is
-            // the grid flickering and jumping under the focus engine.
+            // Invidious repeats videos across pages; duplicate ids upset both SwiftUI and the
+            // collection view's focus handling.
             model.videos = found.deduplicatedByID()
             model.page = 1
-            // Kids' search is a fan-out across approved channels, which has no paging.
+            // Kids' search fans out across approved channels, which has no paging.
             model.canLoadMore = !isChild && !found.isEmpty
             model.loadMore = { loadMoreResults(text) }
         } catch {
@@ -81,7 +99,7 @@ struct SearchView: View {
         }
     }
 
-    /// Pages in the next set of results when the grid is scrolled to the end.
+    /// Pages in the next set of results as the grid nears its end.
     private func loadMoreResults(_ text: String) {
         guard model.canLoadMore, !model.isLoadingMore, let api = settings.api else { return }
         model.isLoadingMore = true
@@ -100,115 +118,6 @@ struct SearchView: View {
                 guard !error.isCancellation else { return }
                 model.canLoadMore = false
             }
-        }
-    }
-}
-
-/// The results side of the search screen.
-struct SearchResultsGrid: View {
-    @ObservedObject var model: SearchResultsModel
-    @EnvironmentObject private var profiles: ProfileStore
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
-
-    private var isChild: Bool { profiles.current?.isChild ?? false }
-
-    // A FIXED layout — deliberately not derived from the container width. tvOS collapses and
-    // expands the search chrome as focus moves into and out of the results, which sweeps the
-    // available width; recomputing the column count from that reflows cards between rows under
-    // the focus engine, and that is what made the grid jump between the last and first row.
-    // A constant grid means a card never changes row, so focus has somewhere stable to go.
-    private static let cardWidth: CGFloat = 320
-    private static let spacing: CGFloat = 40
-    private static let padding: CGFloat = 40
-    private static let columnCount = 3
-
-    private static let columns = Array(
-        repeating: GridItem(.fixed(cardWidth), spacing: spacing, alignment: .topLeading),
-        count: columnCount
-    )
-
-    /// Videos grouped into fixed rows. Rows are built eagerly and keyed by their first video,
-    /// so a card's view is never destroyed while it holds focus.
-    private var rows: [(id: String, videos: [Video])] {
-        stride(from: 0, to: model.videos.count, by: Self.columnCount).map { start in
-            let slice = Array(model.videos[start ..< min(start + Self.columnCount, model.videos.count)])
-            return (id: slice.first?.id ?? "row\(start)", videos: slice)
-        }
-    }
-
-    var body: some View {
-        ScrollView {
-            // Deliberately a plain VStack of HStacks rather than a LazyVGrid. A lazy grid
-            // creates and destroys cards as they scroll, and when the focused card is destroyed
-            // tvOS moves focus elsewhere — the grid appearing to jump to another row.
-            VStack(alignment: .leading, spacing: 34) {
-                ForEach(rows, id: \.id) { row in
-                    HStack(alignment: .top, spacing: Self.spacing) {
-                        ForEach(row.videos) { video in
-                            VideoCard(video: video, width: Self.cardWidth) { coordinator.play(video) }
-                        }
-                    }
-                }
-
-                // Paging is an explicit button. Appending as the last card scrolls into view
-                // mutates the list mid-move, which also disturbs focus.
-                if model.canLoadMore {
-                    Button {
-                        model.loadMore?()
-                    } label: {
-                        Label(model.isLoadingMore ? "Loading…" : "Show more results",
-                              systemImage: "arrow.down.circle")
-                            .padding(.horizontal, 30).padding(.vertical, 16)
-                    }
-                    .buttonStyle(.card)
-                    .disabled(model.isLoadingMore)
-                    .padding(.top, 12)
-                }
-            }
-            .padding(Self.padding)
-            // Keeps left/right moves inside the results instead of letting every step near
-            // an edge escape upward and drag the search bar back onto the screen.
-            .focusSection()
-        }
-        // An overlay rather than an `if/else` around the grid: swapping the scroll view out
-        // for a message changes the view's identity, which drops focus and snaps the scroll
-        // position back to the top. Keeping one stable container avoids that jump.
-        .overlay {
-            if model.videos.isEmpty {
-                emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var emptyState: some View {
-        if model.isSearching {
-            VStack(spacing: 16) {
-                ProgressView().scaleEffect(1.3)
-                Text("Searching…").foregroundStyle(.secondary)
-            }
-        } else if let message = model.message {
-            StatusView(systemImage: "wifi.exclamationmark", title: "Search failed", message: message)
-        } else if isChild && profiles.approvedChannels.isEmpty {
-            StatusView(
-                systemImage: "figure.child",
-                title: "No channels yet",
-                message: "A grown-up needs to approve some channels first, in Options → Parental Controls."
-            )
-        } else if model.query.isEmpty {
-            StatusView(
-                systemImage: "magnifyingglass",
-                title: "Search for videos",
-                message: isChild
-                    ? "Find videos from your \(profiles.approvedChannels.count) channels."
-                    : "No ads, no tracking."
-            )
-        } else {
-            StatusView(
-                systemImage: "magnifyingglass",
-                title: "No results",
-                message: "Nothing matches “\(model.query)”."
-            )
         }
     }
 }
