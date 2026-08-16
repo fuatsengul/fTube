@@ -70,11 +70,36 @@ struct SearchView: View {
             // Invidious can return the same video more than once across result sections, and
             // duplicate ids in a `ForEach` make SwiftUI rebuild rows unpredictably — which is
             // the grid flickering and jumping under the focus engine.
-            var seen = Set<String>()
-            model.videos = found.filter { seen.insert($0.id).inserted }
+            model.videos = found.deduplicatedByID()
+            model.page = 1
+            // Kids' search is a fan-out across approved channels, which has no paging.
+            model.canLoadMore = !isChild && !found.isEmpty
+            model.loadMore = { loadMoreResults(text) }
         } catch {
             guard !Task.isCancelled, !error.isCancellation else { return }
             model.message = error.localizedDescription
+        }
+    }
+
+    /// Pages in the next set of results when the grid is scrolled to the end.
+    private func loadMoreResults(_ text: String) {
+        guard model.canLoadMore, !model.isLoadingMore, let api = settings.api else { return }
+        model.isLoadingMore = true
+        let nextPage = model.page + 1
+        Task {
+            defer { model.isLoadingMore = false }
+            do {
+                let more = try await api.search(text, page: nextPage)
+                guard !Task.isCancelled, text == model.query else { return }
+                let combined = (model.videos + more).deduplicatedByID()
+                // If nothing new came back we've reached the end of the results.
+                model.canLoadMore = combined.count > model.videos.count
+                model.videos = combined
+                model.page = nextPage
+            } catch {
+                guard !error.isCancellation else { return }
+                model.canLoadMore = false
+            }
         }
     }
 }
@@ -105,6 +130,10 @@ struct SearchResultsGrid: View {
                 LazyVGrid(columns: layout.columns, alignment: .leading, spacing: 34) {
                     ForEach(model.videos) { video in
                         VideoCard(video: video, width: layout.cardWidth) { coordinator.play(video) }
+                            .onAppear {
+                                // Page in more once the last card comes into view.
+                                if video.id == model.videos.last?.id { model.loadMore?() }
+                            }
                     }
                 }
                 .padding(Self.padding)

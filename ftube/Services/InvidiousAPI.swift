@@ -82,8 +82,20 @@ struct InvidiousAPI {
     // MARK: - Channel
 
     func channelVideos(id: String) async throws -> [Video] {
-        let page: IVChannelVideos = try await get("/api/v1/channels/\(id)/videos")
-        return page.videos.map { $0.toVideo(baseURL: baseURL) }
+        try await channelVideos(id: id, continuation: nil).videos
+    }
+
+    /// One page of a channel's uploads, plus the token for the next page.
+    func channelVideos(id: String, continuation: String?) async throws -> ChannelVideosPage {
+        var query: [URLQueryItem] = []
+        if let continuation, !continuation.isEmpty {
+            query.append(URLQueryItem(name: "continuation", value: continuation))
+        }
+        let page: IVChannelVideos = try await get("/api/v1/channels/\(id)/videos", query: query)
+        return ChannelVideosPage(
+            videos: page.videos.map { $0.toVideo(baseURL: baseURL) },
+            continuation: page.continuation
+        )
     }
 
     /// Searches inside a single channel. Used for kids profiles, where results must never
@@ -153,6 +165,21 @@ struct InvidiousAPI {
             case let .decoding(error): return "Could not read server response: \(error.localizedDescription)"
             }
         }
+    }
+}
+
+/// A page of channel uploads.
+struct ChannelVideosPage {
+    let videos: [Video]
+    let continuation: String?
+}
+
+extension Array where Element == Video {
+    /// SwiftUI's `ForEach` misbehaves badly on duplicate ids — on tvOS focus jumps around the
+    /// grid. Invidious can repeat a video across pages, so always de-duplicate before display.
+    func deduplicatedByID() -> [Video] {
+        var seen = Set<String>()
+        return filter { seen.insert($0.id).inserted }
     }
 }
 
@@ -454,6 +481,7 @@ private struct IVAdaptiveFormat: Decodable {
 
 private struct IVChannelVideos: Decodable {
     let videos: [IVVideo]
+    let continuation: String?
 }
 
 /// Search returns a heterogeneous array (videos, channels, playlists). We only keep videos.

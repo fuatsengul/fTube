@@ -13,6 +13,13 @@ final class SearchResultsModel: ObservableObject {
     /// screen — that reassigns the results controller and resets keyboard focus.
     var searchTask: Task<Void, Never>?
 
+    /// Paging state for "load more as you scroll".
+    var page = 1
+    var canLoadMore = false
+    var isLoadingMore = false
+    /// Set by SearchView; called when the grid reaches its last card.
+    var loadMore: (() -> Void)?
+
     /// Identifies the newest search, so a slower earlier one can't write over it.
     private(set) var searchGeneration = 0
 

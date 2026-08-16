@@ -136,6 +136,8 @@ struct ChannelVideosView: View {
     @State private var videos: [Video] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var continuation: String?
+    @State private var isLoadingMore = false
 
     private var isFollowing: Bool { library.isFollowing(channelID: channel.id) }
     private var isApproved: Bool { profiles.approvedChannels.contains { $0.id == channel.id } }
@@ -175,7 +177,7 @@ struct ChannelVideosView: View {
             } else if videos.isEmpty {
                 StatusView(systemImage: "tray", title: "No videos here")
             } else {
-                VideoGrid(videos: videos) { coordinator.play($0) }
+                VideoGrid(videos: videos, onReachEnd: loadMore) { coordinator.play($0) }
             }
         }
         .background(Color.black.ignoresSafeArea())
@@ -195,7 +197,9 @@ struct ChannelVideosView: View {
             return
         }
         do {
-            videos = try await api.channelVideos(id: channel.id)
+            let page = try await api.channelVideos(id: channel.id, continuation: nil)
+            videos = page.videos.deduplicatedByID()
+            continuation = page.continuation
             isLoading = false
         } catch {
             // A cancelled request (e.g. the player opening over this view) isn't a failure —
@@ -203,6 +207,26 @@ struct ChannelVideosView: View {
             guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
             isLoading = false
+        }
+    }
+
+    /// Pulls the next page when the grid is scrolled to the end.
+    private func loadMore() {
+        guard !isLoadingMore, let token = continuation, !token.isEmpty,
+              let api = settings.api else { return }
+        isLoadingMore = true
+        Task {
+            defer { isLoadingMore = false }
+            do {
+                let page = try await api.channelVideos(id: channel.id, continuation: token)
+                guard !Task.isCancelled else { return }
+                videos = (videos + page.videos).deduplicatedByID()
+                // Stop paging when the server stops giving us anything new.
+                continuation = page.videos.isEmpty ? nil : page.continuation
+            } catch {
+                guard !error.isCancellation else { return }
+                continuation = nil // don't hammer a failing endpoint
+            }
         }
     }
 }

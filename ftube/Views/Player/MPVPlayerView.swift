@@ -64,6 +64,7 @@ struct MPVPlayerScreen: View {
     var onProgress: ((Double, Double) -> Void)?
 
     @StateObject private var holder = MPVHolder()
+    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var focus: PField?
 
     @State private var buffering = true
@@ -196,6 +197,21 @@ struct MPVPlayerScreen: View {
         .onDisappear {
             NowPlaying.shared.end()
             // Remember where we stopped so the video can be resumed.
+            if !isLive { onProgress?(currentTime, duration) }
+        }
+        // Leaving with the Home button doesn't tear the player down: the view stays in the
+        // hierarchy, so `onDisappear` never runs, and `UIBackgroundModes = audio` — which is
+        // there so Now Playing and the Control Centre transport work — happily keeps mpv
+        // playing to an empty room. Pause explicitly instead.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .background else { return }   // .inactive is transient; ignore it
+            if !isPaused {
+                holder.controller?.pause()
+                isPaused = true
+                NowPlaying.shared.update(elapsed: currentTime, duration: duration, isPaused: true)
+            }
+            // Save position here too: a suspended app can be killed without warning, and
+            // `onDisappear` would then never run.
             if !isLive { onProgress?(currentTime, duration) }
         }
     }

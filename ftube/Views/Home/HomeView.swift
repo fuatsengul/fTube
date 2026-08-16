@@ -14,6 +14,13 @@ struct HomeView: View {
         let id = UUID()
         let title: String
         let videos: [Video]
+
+        /// Rows always de-duplicate: duplicate ids in a `ForEach` make tvOS's focus engine
+        /// jump around the row.
+        init(title: String, videos: [Video]) {
+            self.title = title
+            self.videos = videos.deduplicatedByID()
+        }
     }
 
     var body: some View {

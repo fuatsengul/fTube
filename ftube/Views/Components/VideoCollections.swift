@@ -55,9 +55,11 @@ struct VideoShelf: View {
     }
 }
 
-/// A responsive grid of video cards (Search / History / Saved).
+/// A responsive grid of video cards (Channels / History / Saved).
 struct VideoGrid: View {
     let videos: [Video]
+    /// Called when the last card appears, so more can be paged in.
+    var onReachEnd: (() -> Void)?
     let onSelect: (Video) -> Void
 
     private let columns = [GridItem(.adaptive(minimum: 420, maximum: 520), spacing: 60)]
@@ -67,6 +69,9 @@ struct VideoGrid: View {
             LazyVGrid(columns: columns, spacing: 60) {
                 ForEach(videos) { video in
                     VideoCard(video: video, width: 420) { onSelect(video) }
+                        .onAppear {
+                            if video.id == videos.last?.id { onReachEnd?() }
+                        }
                 }
             }
             .padding(.horizontal, screenMargin)
