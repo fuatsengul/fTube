@@ -112,67 +112,45 @@ struct SearchResultsGrid: View {
 
     private var isChild: Bool { profiles.current?.isChild ?? false }
 
-    // Cards size themselves to the space available, between these bounds. tvOS collapses the
-    // search bar and keyboard once you move into the results, and the grid takes the room:
-    // wide enough for five columns and it uses five.
-    private static let minCardWidth: CGFloat = 290
-    private static let maxCardWidth: CGFloat = 380
+    // A FIXED layout — deliberately not derived from the container width. tvOS collapses and
+    // expands the search chrome as focus moves into and out of the results, which sweeps the
+    // available width; recomputing the column count from that reflows cards between rows under
+    // the focus engine, and that is what made the grid jump between the last and first row.
+    // A constant grid means a card never changes row, so focus has somewhere stable to go.
+    private static let cardWidth: CGFloat = 320
     private static let spacing: CGFloat = 40
     private static let padding: CGFloat = 40
-    private static let maxColumns = 5
-    private static let minColumns = 3
+    private static let columnCount = 3
+
+    private static let columns = Array(
+        repeating: GridItem(.fixed(cardWidth), spacing: spacing, alignment: .topLeading),
+        count: columnCount
+    )
 
     var body: some View {
-        GeometryReader { geometry in
-            let layout = Self.layout(for: geometry.size.width)
-
-            ScrollView {
-                LazyVGrid(columns: layout.columns, alignment: .leading, spacing: 34) {
-                    ForEach(model.videos) { video in
-                        VideoCard(video: video, width: layout.cardWidth) { coordinator.play(video) }
-                            .onAppear {
-                                // Page in more once the last card comes into view.
-                                if video.id == model.videos.last?.id { model.loadMore?() }
-                            }
-                    }
+        ScrollView {
+            LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 34) {
+                ForEach(model.videos) { video in
+                    VideoCard(video: video, width: Self.cardWidth) { coordinator.play(video) }
+                        .onAppear {
+                            // Page in more once the last card comes into view.
+                            if video.id == model.videos.last?.id { model.loadMore?() }
+                        }
                 }
-                .padding(Self.padding)
-                // Keeps left/right moves inside the results instead of letting every step near
-                // an edge escape upward and drag the search bar back onto the screen.
-                .focusSection()
             }
-            // The column count must not change while the search chrome animates: a relayout
-            // mid-move is what makes walking the grid feel like it's fighting back.
-            .animation(nil, value: layout.cardWidth)
-            // An overlay rather than an `if/else` around the grid: swapping the scroll view out
-            // for a message changes the view's identity, which drops focus and snaps the scroll
-            // position back to the top. Keeping one stable container avoids that jump.
-            .overlay {
-                if model.videos.isEmpty {
-                    emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+            .padding(Self.padding)
+            // Keeps left/right moves inside the results instead of letting every step near
+            // an edge escape upward and drag the search bar back onto the screen.
+            .focusSection()
+        }
+        // An overlay rather than an `if/else` around the grid: swapping the scroll view out
+        // for a message changes the view's identity, which drops focus and snaps the scroll
+        // position back to the top. Keeping one stable container avoids that jump.
+        .overlay {
+            if model.videos.isEmpty {
+                emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-    }
-
-    /// Picks a column count for the available width, then divides the leftover space evenly so
-    /// the row fills it exactly.
-    private static func layout(for width: CGFloat) -> (columns: [GridItem], cardWidth: CGFloat) {
-        // Snapped to a coarse step first. The search chrome sliding in and out sweeps the width
-        // through every intermediate value, and recomputing the grid on each of those frames is
-        // what churns the layout while you're trying to move through it.
-        let settled = (width / 160).rounded(.down) * 160
-        let usable = max(settled - padding * 2, minCardWidth)
-        // How many minimum-width cards fit, counting the gaps between them.
-        let fitting = Int((usable + spacing) / (minCardWidth + spacing))
-        let count = min(max(fitting, minColumns), maxColumns)
-
-        let cardWidth = min((usable - spacing * CGFloat(count - 1)) / CGFloat(count), maxCardWidth)
-        let columns = Array(
-            repeating: GridItem(.fixed(cardWidth), spacing: spacing, alignment: .topLeading),
-            count: count
-        )
-        return (columns, cardWidth)
     }
 
     @ViewBuilder
