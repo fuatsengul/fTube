@@ -163,19 +163,46 @@ final class PaddedLabel: UILabel {
 final class SearchResultsCollectionViewController: UICollectionViewController {
     var onSelect: ((Video) -> Void)?
     var onReachEnd: (() -> Void)?
+    /// Called when focus first lands on a result, so the keyboard can step out of the way.
+    var onResultsFocused: (() -> Void)?
     /// Fraction watched per video id, for the progress bars.
     var watchedFractions: [String: Double] = [:]
 
     private(set) var videos: [Video] = []
     private let statusLabel = UILabel()
 
+    /// Cards are sized to fill the width available, so the grid gains a column (and the cards
+    /// grow) once the keyboard collapses and the results have the whole window.
+    private let targetCardWidth: CGFloat = 340
+    private let minimumColumns = 3
+    private let interitemSpacing: CGFloat = 50
+    private let sideInset: CGFloat = 50
+
     init() {
         let layout = UICollectionViewFlowLayout()
-        layout.itemSize = CGSize(width: 340, height: 340 * 9 / 16 + 96)
-        layout.minimumInteritemSpacing = 60
-        layout.minimumLineSpacing = 70
-        layout.sectionInset = UIEdgeInsets(top: 50, left: 50, bottom: 60, right: 50)
+        layout.minimumInteritemSpacing = interitemSpacing
+        layout.minimumLineSpacing = 64
+        layout.sectionInset = UIEdgeInsets(top: 40, left: sideInset, bottom: 60, right: sideInset)
         super.init(collectionViewLayout: layout)
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        guard let layout = collectionViewLayout as? UICollectionViewFlowLayout else { return }
+
+        let available = collectionView.bounds.width - sideInset * 2
+        guard available > 0 else { return }
+
+        // As many cards as fit at roughly the target width, never fewer than three.
+        let fitting = Int((available + interitemSpacing) / (targetCardWidth + interitemSpacing))
+        let columns = max(minimumColumns, fitting)
+        let width = ((available - interitemSpacing * CGFloat(columns - 1)) / CGFloat(columns)).rounded(.down)
+        let size = CGSize(width: width, height: (width * 9 / 16).rounded(.down) + 100)
+
+        if layout.itemSize != size {
+            layout.itemSize = size
+            layout.invalidateLayout()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -220,5 +247,14 @@ final class SearchResultsCollectionViewController: UICollectionViewController {
     override func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard indexPath.item < videos.count else { return }
         onSelect?(videos[indexPath.item])
+    }
+
+    /// Moving into the results dismisses the keyboard, handing the whole window to the grid.
+    override func collectionView(_ collectionView: UICollectionView,
+                                 didUpdateFocusIn context: UICollectionViewFocusUpdateContext,
+                                 with coordinator: UIFocusAnimationCoordinator) {
+        if context.nextFocusedIndexPath != nil {
+            onResultsFocused?()
+        }
     }
 }

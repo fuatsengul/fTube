@@ -68,6 +68,12 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         searchController.obscuresBackgroundDuringPresentation = false
         searchController.searchBar.placeholder = placeholder
 
+        // Stepping into the results puts the keyboard away so the grid gets the full window;
+        // it comes back when focus returns to the search bar.
+        results.onResultsFocused = { [weak searchController] in
+            searchController?.searchBar.resignFirstResponder()
+        }
+
         context.coordinator.results = results
 
         // The search container has to be the root of a navigation controller — that's the
