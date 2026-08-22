@@ -29,7 +29,7 @@ struct PlaybackSession: Identifiable {
 struct RootTabView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var profiles: ProfileStore
-    @StateObject private var coordinator = PlaybackCoordinator()
+    @EnvironmentObject private var coordinator: PlaybackCoordinator
     @ObservedObject private var remote = RemoteServer.shared
     @Environment(\.scenePhase) private var scenePhase
 
@@ -82,7 +82,6 @@ struct RootTabView: View {
             }
             .padding(.trailing, 60)
         }
-        .environmentObject(coordinator)
         .fullScreenCover(item: $coordinator.session) { session in
             DirectPlayerView(video: session.video, startOverride: session.startAt)
                 .ignoresSafeArea()

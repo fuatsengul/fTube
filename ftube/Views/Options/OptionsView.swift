@@ -16,6 +16,13 @@ struct OptionsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Text("Options")
+                        .font(.system(size: 52, weight: .bold))
+                        .padding(.vertical, 10)
+                        .listRowBackground(Color.clear)
+                }
+
                 Section("Profile") {
                     if let profile = profiles.current {
                         HStack(spacing: 18) {
@@ -107,26 +114,14 @@ struct OptionsView: View {
                 }
 
                 Section("Hidden") {
-                    if library.blockedChannels.isEmpty && library.blockedVideoIDs.isEmpty {
-                        Text("Nothing hidden. Long-press any video to never show it — or its channel — again.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(library.blockedChannels) { channel in
+                    NavigationLink {
+                        HiddenContentView()
+                    } label: {
                         HStack {
-                            Label(channel.name, systemImage: "nosign")
+                            Label("Hidden channels & videos", systemImage: "nosign")
                             Spacer()
-                            Button { library.unblockChannel(id: channel.id) } label: {
-                                Label("Unhide", systemImage: "arrow.uturn.backward")
-                            }
-                        }
-                    }
-                    if !library.blockedVideoIDs.isEmpty {
-                        Button {
-                            for id in library.blockedVideoIDs { library.unblockVideo(id: id) }
-                        } label: {
-                            Label("Unhide \(library.blockedVideoIDs.count) hidden video(s)",
-                                  systemImage: "eye")
+                            Text("\(library.blockedChannels.count + library.blockedVideoIDs.count)")
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -163,7 +158,7 @@ struct OptionsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Options")
+            .navigationTitle("")
         }
         .onAppear { serverDraft = settings.serverURLString }
         .sheet(isPresented: $showParental) { ParentalControlsView() }

@@ -1,55 +1,31 @@
 import SwiftUI
 
-/// The corner profile button: a circular avatar pinned to the top-right of the app that opens
-/// a dropdown to switch profiles. Leaving a kids profile asks for the parental PIN.
+/// The corner profile button: shows who's watching and returns to the full-screen picker.
+///
+/// Deliberately not a dropdown. Apple (and Netflix, Disney+ and friends) switch users through a
+/// full-screen chooser rather than a small menu, because picking from a list of big targets is
+/// far easier with a remote than steering a popup. Each profile guards itself with its own PIN
+/// on the way back in, so leaving needs no confirmation here.
 struct ProfileMenu: View {
     @EnvironmentObject private var profiles: ProfileStore
 
-    var diameter: CGFloat = 58
-    @State private var pinPrompt: PINPrompt?
+    var diameter: CGFloat = 62
     @FocusState private var focused: Bool
 
     private var current: Profile? { profiles.current }
 
     var body: some View {
-        Menu {
-            Section("Switch Profile") {
-                ForEach(profiles.profiles) { profile in
-                    Button {
-                        switchTo(profile)
-                    } label: {
-                        if profile.id == current?.id {
-                            Label("\(profile.name) (current)", systemImage: "checkmark")
-                        } else if profile.isChild {
-                            Label(profile.name, systemImage: "figure.child")
-                        } else {
-                            Label(profile.name, systemImage: "person.fill")
-                        }
-                    }
-                }
-            }
-            Button {
-                requestSignOut()
-            } label: {
-                Label("Manage Profiles…", systemImage: "square.and.pencil")
-            }
+        Button {
+            profiles.signOut()
         } label: {
             avatar
                 .overlay(Circle().strokeBorder(.white, lineWidth: focused ? 4 : 0))
                 .scaleEffect(focused ? 1.12 : 1)
                 .animation(.easeOut(duration: 0.15), value: focused)
         }
-        .menuStyle(.automatic)
         .buttonStyle(BareButtonStyle())
         .focusEffectDisabled()
         .focused($focused)
-        .sheet(item: $pinPrompt) { prompt in
-            PINEntryView(title: prompt.title, subtitle: prompt.subtitle) { entered in
-                guard prompt.verify(entered) else { return false }
-                prompt.onSuccess()
-                return true
-            }
-        }
     }
 
     @ViewBuilder
@@ -70,27 +46,5 @@ struct ProfileMenu: View {
                 .font(.system(size: diameter))
                 .foregroundStyle(.white)
         }
-    }
-
-    // MARK: - Actions
-
-    /// Switching asks for the *target* profile's PIN, so a child can't get into a
-    /// protected profile without a grown-up.
-    private func switchTo(_ profile: Profile) {
-        guard profile.id != current?.id else { return }
-        guard profiles.hasPIN(profile) else {
-            profiles.select(profile)
-            return
-        }
-        pinPrompt = PINPrompt(
-            title: profile.name,
-            subtitle: "Enter this profile's PIN.",
-            verify: { profiles.verify($0, for: profile) }
-        ) { profiles.select(profile) }
-    }
-
-    /// Back to the picker — always allowed; each profile guards itself.
-    private func requestSignOut() {
-        profiles.signOut()
     }
 }

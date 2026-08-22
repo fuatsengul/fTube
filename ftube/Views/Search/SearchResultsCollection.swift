@@ -1,18 +1,5 @@
 import UIKit
 
-/// Small in-memory thumbnail cache for the UIKit results grid.
-enum ThumbnailCache {
-    private static let cache = NSCache<NSURL, UIImage>()
-
-    static func image(for url: URL) async -> UIImage? {
-        if let cached = cache.object(forKey: url as NSURL) { return cached }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
-              let image = UIImage(data: data) else { return nil }
-        cache.setObject(image, forKey: url as NSURL)
-        return image
-    }
-}
-
 /// A video cell that behaves like a native tvOS poster: lifts and brightens on focus.
 final class VideoCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     static let reuseID = "VideoCell"
@@ -126,7 +113,7 @@ final class VideoCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
         imageTask?.cancel()
         guard let url = video.thumbnailURL else { return }
         imageTask = Task { [weak self] in
-            let image = await ThumbnailCache.image(for: url)
+            let image = await ThumbnailStore.shared.image(for: url)
             guard !Task.isCancelled else { return }
             await MainActor.run { self?.thumbnail.image = image }
         }

@@ -6,6 +6,7 @@ struct FTubeApp: App {
     @StateObject private var profiles = ProfileStore()
     @StateObject private var library = Library()
     @StateObject private var screenTime = ScreenTime()
+    @StateObject private var coordinator = PlaybackCoordinator()
 
     var body: some Scene {
         WindowGroup {
@@ -14,6 +15,7 @@ struct FTubeApp: App {
                 .environmentObject(profiles)
                 .environmentObject(library)
                 .environmentObject(screenTime)
+                .environmentObject(coordinator)
                 .preferredColorScheme(.dark)
         }
     }
@@ -24,6 +26,13 @@ struct RootView: View {
     @EnvironmentObject private var profiles: ProfileStore
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var screenTime: ScreenTime
+    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// When the app last went away, so we can ask who's watching after a real absence.
+    @State private var leftAt: Date?
+    /// Away longer than this and the profile picker comes back — someone else may be watching.
+    private let reaskAfter: TimeInterval = 10 * 60
 
     private var args: [String] { ProcessInfo.processInfo.arguments }
 
@@ -36,6 +45,23 @@ struct RootView: View {
                     .id(current.id) // rebuild tabs when switching profiles
             } else {
                 ProfilePickerView()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background, .inactive:
+                if leftAt == nil { leftAt = Date() }
+            case .active:
+                // Coming back after a while, return to "Who's watching?" rather than dropping
+                // straight into whoever was last using it — unless a video is open, in which
+                // case the viewer clearly just stepped out of the app and wants to carry on.
+                if let leftAt, Date().timeIntervalSince(leftAt) > reaskAfter,
+                   profiles.current != nil, coordinator.session == nil {
+                    profiles.signOut()
+                }
+                leftAt = nil
+            @unknown default:
+                break
             }
         }
         .onChange(of: profiles.current) { _, profile in
