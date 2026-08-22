@@ -21,6 +21,12 @@ struct HomeView: View {
             self.title = title
             self.videos = videos.deduplicatedByID()
         }
+
+        /// Same, with blocked videos and channels removed.
+        init(title: String, videos: [Video], library: Library) {
+            self.title = title
+            self.videos = library.removingBlocked(videos.deduplicatedByID())
+        }
     }
 
     var body: some View {
@@ -42,7 +48,7 @@ struct HomeView: View {
     private var reloadKey: String {
         let profileID = profiles.current?.id.uuidString ?? "none"
         let approved = profiles.approvedChannels.count
-        return "\(settings.serverURLString)|\(profileID)|\(approved)|\(library.followed.count)|\(library.resumePositions.count)|\(library.history.first?.id ?? "none")|\(library.history.count)"
+        return "\(settings.serverURLString)|\(profileID)|\(approved)|\(library.followed.count)|\(library.resumePositions.count)|\(library.blockedChannels.count)|\(library.blockedVideoIDs.count)|\(library.history.first?.id ?? "none")|\(library.history.count)"
     }
 
     @ViewBuilder
@@ -111,13 +117,13 @@ struct HomeView: View {
         // 1) Part-watched videos come first — pick up where you left off.
         let unfinished = library.continueWatching
         if !unfinished.isEmpty {
-            built.append(HomeSection(title: "Continue Watching", videos: Array(unfinished.prefix(12))))
+            built.append(HomeSection(title: "Continue Watching", videos: Array(unfinished.prefix(12)), library: library))
         }
 
         // 2) Everything else you've watched recently.
         let recent = library.history.filter { library.resumePosition(for: $0.id) == nil }
         if !recent.isEmpty {
-            built.append(HomeSection(title: "Recently Watched", videos: Array(recent.prefix(12))))
+            built.append(HomeSection(title: "Recently Watched", videos: Array(recent.prefix(12)), library: library))
         }
 
         // 2) "Recommended for you" — pool recommendations across everything you've watched and
@@ -136,7 +142,7 @@ struct HomeView: View {
             .sorted { a, b in a.count != b.count ? a.count > b.count : a.order < b.order }
             .map(\.video)
         if recommended.count >= 4 {
-            built.append(HomeSection(title: "Recommended for You", videos: Array(recommended.prefix(20))))
+            built.append(HomeSection(title: "Recommended for You", videos: Array(recommended.prefix(20)), library: library))
         }
 
         // 3) "Because you watched …" — a couple of focused rows for variety.
@@ -144,7 +150,7 @@ struct HomeView: View {
         for entry in relatedByVideo.prefix(3) {
             let fresh = entry.related.filter { !watchedIDs.contains($0.id) && usedRecommendationIDs.insert($0.id).inserted }
             if fresh.count >= 4 {
-                built.append(HomeSection(title: "Because you watched \(shortTitle(entry.watched.title))", videos: Array(fresh.prefix(16))))
+                built.append(HomeSection(title: "Because you watched \(shortTitle(entry.watched.title))", videos: Array(fresh.prefix(16)), library: library))
             }
         }
 
@@ -152,7 +158,7 @@ struct HomeView: View {
         let sourceChannels = library.followed.isEmpty ? library.watchedChannels : library.followed
         for channel in sourceChannels.prefix(4) {
             if let videos = try? await api.channelVideos(id: channel.id), !videos.isEmpty {
-                built.append(HomeSection(title: "From \(channel.name)", videos: Array(videos.prefix(16))))
+                built.append(HomeSection(title: "From \(channel.name)", videos: Array(videos.prefix(16)), library: library))
             }
         }
 

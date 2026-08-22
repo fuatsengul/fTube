@@ -66,56 +66,13 @@ struct VideoCard: View {
         }
         .buttonStyle(.card)
         .contextMenu {
-            Button {
-                library.toggleSaved(video)
-            } label: {
-                if library.isSaved(video) {
-                    Label("Remove from Saved", systemImage: "bookmark.slash")
-                } else {
-                    Label("Save", systemImage: "bookmark")
-                }
-            }
-
-            // Offered wherever a watched video turns up — History, but also "Continue Watching"
-            // and "Because you watched…" on Home, which is usually where you notice the one
-            // you'd rather forget.
-            if library.history.contains(where: { $0.id == video.id }) {
-                Button(role: .destructive) {
-                    library.removeFromHistory(video)
+            // Built from the shared provider so every surface offers the same actions.
+            ForEach(VideoActionsProvider(library: library, profiles: profiles, coordinator: coordinator)
+                .actions(for: video)) { action in
+                Button(role: action.isDestructive ? .destructive : nil) {
+                    action.perform()
                 } label: {
-                    Label("Remove from History", systemImage: "clock.badge.xmark")
-                }
-            }
-
-            if !video.authorID.isEmpty {
-                let channel = Channel(id: video.authorID, name: video.author,
-                                      thumbnailURL: video.authorThumbnailURL)
-
-                Button {
-                    coordinator.openChannel(id: video.authorID, name: video.author)
-                } label: {
-                    Label("Go to \(video.author)", systemImage: "person.2")
-                }
-
-                if profiles.current?.isChild == false {
-                    let following = library.isFollowing(channelID: video.authorID)
-                    Button {
-                        library.toggleFollow(channel)
-                    } label: {
-                        Label(following ? "Unfollow \(video.author)" : "Follow \(video.author)",
-                              systemImage: following ? "person.badge.minus" : "person.badge.plus")
-                    }
-                }
-
-                // Adults can add this video's channel to the kids allowlist on the spot.
-                if profiles.current?.isChild == false {
-                    let approved = profiles.approvedChannels.contains { $0.id == video.authorID }
-                    Button {
-                        if approved { profiles.removeApproved(channel) } else { profiles.approve(channel: channel) }
-                    } label: {
-                        Label(approved ? "Remove from Kids" : "Approve for Kids",
-                              systemImage: approved ? "figure.child.circle" : "figure.child")
-                    }
+                    Label(action.title, systemImage: action.systemImage)
                 }
             }
         }

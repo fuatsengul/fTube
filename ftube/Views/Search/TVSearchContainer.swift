@@ -52,6 +52,8 @@ struct TVSearchContainer: UIViewControllerRepresentable {
     let watchedFractions: [String: Double]
     /// Message to show when there are no results.
     let emptyMessage: String
+    /// Long-press menu for a result, from the shared VideoActionsProvider.
+    let menuProvider: (Video) -> UIMenu?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onQueryChanged: onQueryChanged)
@@ -62,6 +64,7 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         results.onSelect = onSelect
         results.onReachEnd = { [weak model] in model?.loadMore?() }
         results.watchedFractions = watchedFractions
+        results.menuProvider = menuProvider
 
         let searchController = UISearchController(searchResultsController: results)
         searchController.searchResultsUpdater = context.coordinator
@@ -89,6 +92,7 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         // Push data into the collection view directly. Nothing is rebuilt, so focus is
         // untouched — the collection view diffs and keeps its focused cell.
         context.coordinator.results?.watchedFractions = watchedFractions
+        context.coordinator.results?.menuProvider = menuProvider
         context.coordinator.results?.update(videos: model.videos, status: emptyMessage)
     }
 

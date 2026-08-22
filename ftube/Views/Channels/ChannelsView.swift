@@ -198,7 +198,7 @@ struct ChannelVideosView: View {
         }
         do {
             let page = try await api.channelVideos(id: channel.id, continuation: nil)
-            videos = page.videos.deduplicatedByID()
+            videos = library.removingBlocked(page.videos.deduplicatedByID())
             continuation = page.continuation
             isLoading = false
         } catch {
@@ -220,7 +220,7 @@ struct ChannelVideosView: View {
             do {
                 let page = try await api.channelVideos(id: channel.id, continuation: token)
                 guard !Task.isCancelled else { return }
-                videos = (videos + page.videos).deduplicatedByID()
+                videos = library.removingBlocked((videos + page.videos).deduplicatedByID())
                 // Stop paging when the server stops giving us anything new.
                 continuation = page.videos.isEmpty ? nil : page.continuation
             } catch {

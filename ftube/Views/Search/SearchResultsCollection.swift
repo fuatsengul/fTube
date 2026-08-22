@@ -14,8 +14,12 @@ enum ThumbnailCache {
 }
 
 /// A video cell that behaves like a native tvOS poster: lifts and brightens on focus.
-final class VideoCell: UICollectionViewCell {
+final class VideoCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     static let reuseID = "VideoCell"
+
+    /// Long-press menu, supplied by the shared VideoActionsProvider.
+    var menuProvider: ((Video) -> UIMenu?)?
+    private var video: Video?
 
     private let thumbnail = UIImageView()
     private let durationLabel = PaddedLabel()
@@ -88,6 +92,10 @@ final class VideoCell: UICollectionViewCell {
         ])
         progressFillWidth = progressFill.widthAnchor.constraint(equalToConstant: 0)
         progressFillWidth?.isActive = true
+
+        // tvOS has no collection-view context-menu delegate method, so the cell hosts the
+        // interaction itself. Long-press on the remote opens it while the cell is focused.
+        addInteraction(UIContextMenuInteraction(delegate: self))
     }
 
     private var progressFillWidth: NSLayoutConstraint?
@@ -102,6 +110,7 @@ final class VideoCell: UICollectionViewCell {
     }
 
     func configure(with video: Video, watched fraction: Double?) {
+        self.video = video
         titleLabel.text = video.title
         subtitleLabel.text = [video.author, video.viewCountText].compactMap { $0 }.joined(separator: " · ")
         durationLabel.text = video.durationText
@@ -121,6 +130,12 @@ final class VideoCell: UICollectionViewCell {
             guard !Task.isCancelled else { return }
             await MainActor.run { self?.thumbnail.image = image }
         }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let video, let menu = menuProvider?(video) else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
     }
 
     // Native focus treatment — the focus engine drives this, so it always matches where focus
@@ -165,6 +180,8 @@ final class SearchResultsCollectionViewController: UICollectionViewController {
     var onReachEnd: (() -> Void)?
     /// Called when focus first lands on a result, so the keyboard can step out of the way.
     var onResultsFocused: (() -> Void)?
+    /// Long-press menu for a result — supplied by the shared VideoActionsProvider.
+    var menuProvider: ((Video) -> UIMenu?)?
     /// Fraction watched per video id, for the progress bars.
     var watchedFractions: [String: Double] = [:]
 
@@ -237,6 +254,7 @@ final class SearchResultsCollectionViewController: UICollectionViewController {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: VideoCell.reuseID, for: indexPath)
         if let cell = cell as? VideoCell, indexPath.item < videos.count {
             let video = videos[indexPath.item]
+            cell.menuProvider = menuProvider
             cell.configure(with: video, watched: watchedFractions[video.id])
         }
         // Page in more as the end comes into view.

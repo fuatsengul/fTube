@@ -20,7 +20,11 @@ struct SearchView: View {
             onQueryChanged: scheduleSearch,
             onSelect: { coordinator.play($0) },
             watchedFractions: watchedFractions,
-            emptyMessage: emptyMessage
+            emptyMessage: emptyMessage,
+            menuProvider: { video in
+                VideoActionsProvider(library: library, profiles: profiles, coordinator: coordinator)
+                    .menu(for: video)
+            }
         )
         .ignoresSafeArea()
     }
@@ -88,7 +92,7 @@ struct SearchView: View {
             guard !Task.isCancelled, token == model.searchGeneration else { return }
             // Invidious repeats videos across pages; duplicate ids upset both SwiftUI and the
             // collection view's focus handling.
-            model.videos = found.deduplicatedByID()
+            model.videos = library.removingBlocked(found.deduplicatedByID())
             model.page = 1
             // Kids' search fans out across approved channels, which has no paging.
             model.canLoadMore = !isChild && !found.isEmpty
@@ -109,7 +113,7 @@ struct SearchView: View {
             do {
                 let more = try await api.search(text, page: nextPage)
                 guard !Task.isCancelled, text == model.query else { return }
-                let combined = (model.videos + more).deduplicatedByID()
+                let combined = library.removingBlocked((model.videos + more).deduplicatedByID())
                 // If nothing new came back we've reached the end of the results.
                 model.canLoadMore = combined.count > model.videos.count
                 model.videos = combined

@@ -14,6 +14,10 @@ final class Library: ObservableObject {
     /// Channels this profile follows. Followed channels drive the Channels tab and the
     /// "From <channel>" rows on Home.
     @Published private(set) var followed: [Channel] = []
+    /// Channels this profile never wants to see again.
+    @Published private(set) var blockedChannels: [Channel] = []
+    /// Individual videos hidden from every list.
+    @Published private(set) var blockedVideoIDs: Set<String> = []
     /// Playback position per video id, for "continue where you left off".
     @Published private(set) var resumePositions: [String: Double] = [:]
 
@@ -29,6 +33,8 @@ final class Library: ObservableObject {
     private static func savedKey(_ id: UUID) -> String { "ftube.saved.\(id.uuidString)" }
     private static func followedKey(_ id: UUID) -> String { "ftube.followed.\(id.uuidString)" }
     private static func resumeKey(_ id: UUID) -> String { "ftube.resume.\(id.uuidString)" }
+    private static func blockedChannelsKey(_ id: UUID) -> String { "ftube.blockedChannels.\(id.uuidString)" }
+    private static func blockedVideosKey(_ id: UUID) -> String { "ftube.blockedVideos.\(id.uuidString)" }
 
     private var historyKey: String? { profileID.map(Self.historyKey) }
     private var savedKey: String? { profileID.map(Self.savedKey) }
@@ -46,12 +52,16 @@ final class Library: ObservableObject {
             saved = []
             followed = []
             resumePositions = [:]
+            blockedChannels = []
+            blockedVideoIDs = []
             return
         }
         history = load(Self.historyKey(id))
         saved = load(Self.savedKey(id))
         followed = loadChannels(Self.followedKey(id))
         resumePositions = defaults.dictionary(forKey: Self.resumeKey(id)) as? [String: Double] ?? [:]
+        blockedChannels = loadChannels(Self.blockedChannelsKey(id))
+        blockedVideoIDs = Set(defaults.stringArray(forKey: Self.blockedVideosKey(id)) ?? [])
     }
 
     // MARK: - Resume ("continue where you left off")
@@ -115,6 +125,49 @@ final class Library: ObservableObject {
 
     func toggleFollow(_ channel: Channel) {
         isFollowing(channelID: channel.id) ? unfollow(channelID: channel.id) : follow(channel)
+    }
+
+    // MARK: - Blocking
+
+    func isBlocked(channelID: String) -> Bool {
+        blockedChannels.contains { $0.id == channelID }
+    }
+
+    /// True when a video should be hidden — either it, or its channel, is blocked.
+    func isBlocked(_ video: Video) -> Bool {
+        blockedVideoIDs.contains(video.id) || isBlocked(channelID: video.authorID)
+    }
+
+    /// Removes anything blocked from a list, for use wherever videos are shown.
+    func removingBlocked(_ videos: [Video]) -> [Video] {
+        guard !blockedChannels.isEmpty || !blockedVideoIDs.isEmpty else { return videos }
+        return videos.filter { !isBlocked($0) }
+    }
+
+    func blockChannel(_ channel: Channel) {
+        guard let profileID, !isBlocked(channelID: channel.id) else { return }
+        blockedChannels.append(channel)
+        persistChannels(blockedChannels, key: Self.blockedChannelsKey(profileID))
+        // A blocked channel shouldn't stay in the followed list.
+        if isFollowing(channelID: channel.id) { unfollow(channelID: channel.id) }
+    }
+
+    func unblockChannel(id: String) {
+        guard let profileID else { return }
+        blockedChannels.removeAll { $0.id == id }
+        persistChannels(blockedChannels, key: Self.blockedChannelsKey(profileID))
+    }
+
+    func blockVideo(id: String) {
+        guard let profileID else { return }
+        blockedVideoIDs.insert(id)
+        defaults.set(Array(blockedVideoIDs), forKey: Self.blockedVideosKey(profileID))
+    }
+
+    func unblockVideo(id: String) {
+        guard let profileID else { return }
+        blockedVideoIDs.remove(id)
+        defaults.set(Array(blockedVideoIDs), forKey: Self.blockedVideosKey(profileID))
     }
 
     // MARK: - History
@@ -184,6 +237,8 @@ final class Library: ObservableObject {
         UserDefaults.standard.removeObject(forKey: savedKey(profileID))
         UserDefaults.standard.removeObject(forKey: followedKey(profileID))
         UserDefaults.standard.removeObject(forKey: resumeKey(profileID))
+        UserDefaults.standard.removeObject(forKey: blockedChannelsKey(profileID))
+        UserDefaults.standard.removeObject(forKey: blockedVideosKey(profileID))
     }
 
     private func loadChannels(_ key: String) -> [Channel] {
