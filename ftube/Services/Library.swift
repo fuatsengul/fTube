@@ -18,6 +18,8 @@ final class Library: ObservableObject {
     @Published private(set) var blockedChannels: [Channel] = []
     /// Individual videos hidden from every list.
     @Published private(set) var blockedVideoIDs: Set<String> = []
+    /// When each video was last watched, so History can be filtered by period.
+    @Published private(set) var watchedDates: [String: Date] = [:]
     /// Playback position per video id, for "continue where you left off".
     @Published private(set) var resumePositions: [String: Double] = [:]
 
@@ -35,6 +37,7 @@ final class Library: ObservableObject {
     private static func resumeKey(_ id: UUID) -> String { "ftube.resume.\(id.uuidString)" }
     private static func blockedChannelsKey(_ id: UUID) -> String { "ftube.blockedChannels.\(id.uuidString)" }
     private static func blockedVideosKey(_ id: UUID) -> String { "ftube.blockedVideos.\(id.uuidString)" }
+    private static func watchedDatesKey(_ id: UUID) -> String { "ftube.watchedDates.\(id.uuidString)" }
 
     private var historyKey: String? { profileID.map(Self.historyKey) }
     private var savedKey: String? { profileID.map(Self.savedKey) }
@@ -54,6 +57,7 @@ final class Library: ObservableObject {
             resumePositions = [:]
             blockedChannels = []
             blockedVideoIDs = []
+            watchedDates = [:]
             return
         }
         history = load(Self.historyKey(id))
@@ -62,6 +66,8 @@ final class Library: ObservableObject {
         resumePositions = defaults.dictionary(forKey: Self.resumeKey(id)) as? [String: Double] ?? [:]
         blockedChannels = loadChannels(Self.blockedChannelsKey(id))
         blockedVideoIDs = Set(defaults.stringArray(forKey: Self.blockedVideosKey(id)) ?? [])
+        let stamps = defaults.dictionary(forKey: Self.watchedDatesKey(id)) as? [String: Double] ?? [:]
+        watchedDates = stamps.mapValues { Date(timeIntervalSince1970: $0) }
     }
 
     // MARK: - Resume ("continue where you left off")
@@ -178,6 +184,11 @@ final class Library: ObservableObject {
         history.removeAll { $0.id == video.id }
         history.insert(video, at: 0)
         if history.count > maxHistory { history = Array(history.prefix(maxHistory)) }
+        if let profileID {
+            watchedDates[video.id] = Date()
+            defaults.set(watchedDates.mapValues(\.timeIntervalSince1970),
+                         forKey: Self.watchedDatesKey(profileID))
+        }
         persistHistory()
     }
 
@@ -239,6 +250,7 @@ final class Library: ObservableObject {
         UserDefaults.standard.removeObject(forKey: resumeKey(profileID))
         UserDefaults.standard.removeObject(forKey: blockedChannelsKey(profileID))
         UserDefaults.standard.removeObject(forKey: blockedVideosKey(profileID))
+        UserDefaults.standard.removeObject(forKey: watchedDatesKey(profileID))
     }
 
     private func loadChannels(_ key: String) -> [Channel] {

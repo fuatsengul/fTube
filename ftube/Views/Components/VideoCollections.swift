@@ -55,29 +55,50 @@ struct VideoShelf: View {
     }
 }
 
-/// A responsive grid of video cards (Channels / History / Saved).
+/// A responsive grid of video cards (Home / Channels / History / Saved).
+///
+/// Cards are sized to fill the width available, so the grid gains columns where there's room —
+/// four beside an in-view category menu, five across a full-width screen.
 struct VideoGrid: View {
     let videos: [Video]
     /// Called when the last card appears, so more can be paged in.
     var onReachEnd: (() -> Void)?
     let onSelect: (Video) -> Void
 
-    private let columns = [GridItem(.adaptive(minimum: 420, maximum: 520), spacing: 60)]
+    private let targetWidth: CGFloat = 265
+    private let spacing: CGFloat = 34
+    private let margin: CGFloat = 40
+    private let minimumColumns = 3
 
     var body: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: 60) {
-                ForEach(videos) { video in
-                    VideoCard(video: video, width: 420) { onSelect(video) }
-                        .onAppear {
-                            if video.id == videos.last?.id { onReachEnd?() }
-                        }
+        GeometryReader { geometry in
+            let layout = layout(for: geometry.size.width)
+            ScrollView {
+                LazyVGrid(columns: layout.columns, alignment: .leading, spacing: 34) {
+                    ForEach(videos) { video in
+                        VideoCard(video: video, width: layout.cardWidth) { onSelect(video) }
+                            .onAppear {
+                                if video.id == videos.last?.id { onReachEnd?() }
+                            }
+                    }
                 }
+                .padding(.horizontal, margin)
+                .padding(.top, 20)
+                .padding(.bottom, 50)
             }
-            .padding(.horizontal, screenMargin)
-            // Top/bottom room so first- and last-row focus scaling isn't clipped.
-            .padding(.vertical, 50)
         }
+    }
+
+    /// Snapped to a coarse step so a few points of width change can't reflow the grid under
+    /// the focus engine.
+    private func layout(for width: CGFloat) -> (columns: [GridItem], cardWidth: CGFloat) {
+        let settled = max((width / 20).rounded(.down) * 20, targetWidth)
+        let available = max(settled - margin * 2, targetWidth)
+        let fitting = Int((available + spacing) / (targetWidth + spacing))
+        let count = max(minimumColumns, fitting)
+        let card = ((available - spacing * CGFloat(count - 1)) / CGFloat(count)).rounded(.down)
+        return (Array(repeating: GridItem(.fixed(card), spacing: spacing, alignment: .topLeading),
+                      count: count), card)
     }
 }
 

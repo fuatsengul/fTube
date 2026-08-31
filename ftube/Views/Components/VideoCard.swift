@@ -14,7 +14,7 @@ struct VideoCard: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomTrailing) {
                     AsyncThumbnail(url: video.thumbnailURL)
                         .frame(width: width, height: height)
@@ -44,24 +44,18 @@ struct VideoCard: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
+                // Title and channel only — view counts and dates just add noise at this size.
+                VStack(alignment: .leading, spacing: 2) {
                     Text(video.title)
-                        .font(.system(size: width * 0.062, weight: .semibold))
+                        .font(.system(size: width * 0.066, weight: .semibold))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                     Text(video.author)
-                        .font(.system(size: width * 0.05))
+                        .font(.system(size: width * 0.054))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    let meta = [video.viewCountText, video.publishedDisplay].compactMap { $0 }
-                    if !meta.isEmpty {
-                        Text(meta.joined(separator: " · "))
-                            .font(.system(size: width * 0.044))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
                 }
-                .frame(width: width, alignment: .leading)
+                .frame(width: width, height: width * 0.30, alignment: .topLeading)
             }
         }
         .buttonStyle(.card)

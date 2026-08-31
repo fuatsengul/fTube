@@ -37,50 +37,62 @@ struct RootTabView: View {
 
     /// Selected tab, so a debug launch argument can jump straight to one.
     @State private var selection = "home"
+    /// The sidebar's profile row, which acts as a button rather than a real tab.
+    private static let profileTab = "profile"
 
     var body: some View {
+        // Apple TV-style left sidebar (the `.sidebarAdaptable` style Swiftfin uses). It sits
+        // collapsed as a narrow icon rail while you're in the content, and expands over it only
+        // while it has focus — so the in-view category menus (CategoryLayout) start clear of the
+        // rail and the two never fight for the same space.
         TabView(selection: $selection) {
-            HomeView()
-                .tabItem { Label("Home", systemImage: "house.fill") }
-                .tag("home")
+            // Selecting the name goes straight to "Who's watching?" — no intermediate screen.
+            Tab(profiles.current?.name ?? "Profile", systemImage: "person.crop.circle", value: Self.profileTab) {
+                Color.clear
+            }
 
-            // Browsable channel tiles: the approved list for kids, watched channels for adults.
-            ChannelsView()
-                .tabItem { Label("Channels", systemImage: "person.2.fill") }
-                .tag("channels")
+            Tab("Home", systemImage: "house.fill", value: "home") {
+                HomeView()
+            }
+
+            // Browsable channel tiles: the approved list for kids, followed channels for adults.
+            Tab("Channels", systemImage: "person.2.fill", value: "channels") {
+                ChannelsView()
+            }
 
             if !isChild || profiles.childSearchEnabled {
-                SearchView()
-                    .tabItem { Label("Search", systemImage: "magnifyingglass") }
-                    .tag("search")
+                Tab("Search", systemImage: "magnifyingglass", value: "search", role: .search) {
+                    SearchView()
+                }
             }
 
-            // Kids don't get a History tab — Home already leads with "Watch Again".
-            if !isChild {
-                HistoryView()
-                    .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
-                    .tag("history")
+            Tab("Saved", systemImage: "bookmark.fill", value: "saved") {
+                SavedView()
             }
 
-            SavedView()
-                .tabItem { Label("Saved", systemImage: "bookmark.fill") }
-                .tag("saved")
-
-            // Kids have no Options tab; they switch profiles with the corner button.
+            // Kids don't get History — Home already leads with "Watch Again".
             if !isChild {
-                OptionsView()
-                    .tabItem { Label("Options", systemImage: "gearshape.fill") }
-                    .tag("options")
+                Tab("History", systemImage: "clock.arrow.circlepath", value: "history") {
+                    HistoryView()
+                }
+
+                Tab("Options", systemImage: "gearshape.fill", value: "options") {
+                    OptionsView()
+                }
             }
         }
-        // One persistent profile button in the top-right corner, across every tab. Sitting on
-        // the tab-bar row keeps it reachable: press right from the last tab.
+        .tabViewStyle(.sidebarAdaptable)
+        // The profile entry behaves as a button: landing on it returns to the picker.
+        .onChange(of: selection) { _, new in
+            guard new == Self.profileTab else { return }
+            selection = "home"          // so we're back on Home next time in
+            profiles.signOut()
+        }
+        // Only the screen-time pill stays pinned; the profile lives in the sidebar.
         .overlay(alignment: .topTrailing) {
-            HStack(spacing: 20) {
-                ScreenTimePill()      // kids only; hides itself when no limit is set
-                ProfileMenu(diameter: 62)
-            }
-            .padding(.trailing, 60)
+            ScreenTimePill()
+                .padding(.trailing, 60)
+                .padding(.top, 30)
         }
         .fullScreenCover(item: $coordinator.session) { session in
             DirectPlayerView(video: session.video, startOverride: session.startAt)
@@ -94,6 +106,7 @@ struct RootTabView: View {
             // Debug: `-autoplay <videoID>` launches straight into playback for diagnostics.
             let args = ProcessInfo.processInfo.arguments
             if args.contains("-searchdemo") { selection = "search" }
+            if let i = args.firstIndex(of: "-tab"), i + 1 < args.count { selection = args[i + 1] }
             if args.contains("-hq") { settings.preferHighQuality = true }
             if let i = args.firstIndex(of: "-autoplay"), i + 1 < args.count {
                 let id = args[i + 1]
