@@ -2,7 +2,7 @@ name: ftube
 options:
   bundleIdPrefix: com.futube
   deploymentTarget:
-    tvOS: "17.0"
+    tvOS: "18.0"
   createIntermediateGroups: true
   groupSortPosition: top
 
@@ -25,7 +25,7 @@ targets:
   ftube:
     type: application
     platform: tvOS
-    deploymentTarget: "17.0"
+    deploymentTarget: "18.0"
     sources:
       - path: ftube
     dependencies:
