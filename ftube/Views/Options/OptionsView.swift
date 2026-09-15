@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Settings areas, listed in the view's own left-hand menu.
 enum OptionsSection: String, CaseIterable, CategoryItem {
-    case server, playback, sponsorBlock, remote, parental, hidden, about
+    case server, playback, torrents, sponsorBlock, remote, parental, hidden, about
 
     var id: String { rawValue }
 
@@ -10,6 +10,7 @@ enum OptionsSection: String, CaseIterable, CategoryItem {
         switch self {
         case .server: return "Server"
         case .playback: return "Playback"
+        case .torrents: return "Torrent Streaming"
         case .sponsorBlock: return "SponsorBlock"
         case .remote: return "Send from Phone"
         case .parental: return "Parental Controls"
@@ -22,6 +23,7 @@ enum OptionsSection: String, CaseIterable, CategoryItem {
         switch self {
         case .server: return "server.rack"
         case .playback: return "play.rectangle"
+        case .torrents: return "arrow.down.circle"
         case .sponsorBlock: return "forward.end.alt"
         case .remote: return "iphone"
         case .parental: return "lock.shield"
@@ -39,7 +41,7 @@ struct OptionsView: View {
             title: "Options",
             systemImage: "gearshape.fill",
             sections: [
-                CategorySection(items: [.server, .playback, .remote]),
+                CategorySection(items: [.server, .playback, .torrents, .remote]),
                 CategorySection("Privacy & Family", items: [.sponsorBlock, .parental, .hidden]),
                 CategorySection(items: [.about]),
             ],
@@ -48,6 +50,7 @@ struct OptionsView: View {
             switch section {
             case .server: ServerSettingsView()
             case .playback: PlaybackSettingsView()
+            case .torrents: TorrentSettingsView()
             case .sponsorBlock: SponsorBlockSettingsView()
             case .remote: RemoteSettingsView()
             case .parental: ParentalControlsView()

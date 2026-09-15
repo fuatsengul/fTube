@@ -203,3 +203,91 @@ struct AboutSettingsView: View {
         .navigationTitle("About")
     }
 }
+
+// MARK: - Torrent streaming
+
+struct TorrentSettingsView: View {
+    @EnvironmentObject private var settings: AppSettings
+
+    @State private var torrDraft = ""
+    @State private var prowlarrDraft = ""
+    @State private var keyDraft = ""
+    @State private var status: String?
+    @State private var indexers: [String] = []
+
+    var body: some View {
+        Form {
+            Section("TorrServer") {
+                TextField("http://192.168.1.105:8090", text: $torrDraft)
+                    .autocorrectionDisabled()
+                Button {
+                    settings.torrServerURL = torrDraft.trimmingCharacters(in: .whitespaces)
+                    Task { await test() }
+                } label: {
+                    Label("Save & Test", systemImage: "checkmark.circle")
+                }
+                if let status {
+                    Text(status).font(.callout).foregroundStyle(.secondary)
+                }
+                Text("Streams a torrent over HTTP so it plays without downloading the whole file first.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Prowlarr") {
+                TextField("http://192.168.1.105:9696", text: $prowlarrDraft)
+                    .autocorrectionDisabled()
+                TextField("API key", text: $keyDraft)
+                    .autocorrectionDisabled()
+                Button {
+                    settings.prowlarrURL = prowlarrDraft.trimmingCharacters(in: .whitespaces)
+                    settings.prowlarrAPIKey = keyDraft.trimmingCharacters(in: .whitespaces)
+                    Task { await test() }
+                } label: {
+                    Label("Save & Test", systemImage: "checkmark.circle")
+                }
+                if !indexers.isEmpty {
+                    LabeledContent("Indexers", value: indexers.joined(separator: ", "))
+                }
+                Text("Search uses whatever indexers Prowlarr has configured — fTube doesn't add any of its own.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Compatibility") {
+                Toggle(isOn: $settings.hideUnplayableReleases) {
+                    VStack(alignment: .leading) {
+                        Text("Only show releases this Apple TV can play")
+                        Text("Hides HEVC/x265, AV1 and 4K. This Apple TV has no hardware HEVC decode, so those either stutter or don't play at all.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Torrent Streaming")
+        .onAppear {
+            torrDraft = settings.torrServerURL
+            prowlarrDraft = settings.prowlarrURL
+            keyDraft = settings.prowlarrAPIKey
+        }
+    }
+
+    private func test() async {
+        status = "Testing…"
+        var parts: [String] = []
+        if let api = TorrServerAPI(urlString: settings.torrServerURL) {
+            do { parts.append("TorrServer \(try await api.version())") }
+            catch { parts.append("TorrServer unreachable") }
+        }
+        if let api = ProwlarrAPI(urlString: settings.prowlarrURL, apiKey: settings.prowlarrAPIKey) {
+            do {
+                indexers = try await api.indexers()
+                parts.append("Prowlarr OK (\(indexers.count) indexers)")
+            } catch {
+                parts.append("Prowlarr: \(error.localizedDescription)")
+            }
+        }
+        status = parts.joined(separator: " · ")
+    }
+}

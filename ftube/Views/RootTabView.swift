@@ -70,6 +70,14 @@ struct RootTabView: View {
                 SavedView()
             }
 
+            // Streaming straight from a torrent. Adults only: there's no approved-channel
+            // equivalent for arbitrary releases, so a kids profile never sees this.
+            if !isChild && settings.torrentStreamingConfigured {
+                Tab("Torrents", systemImage: "arrow.down.circle", value: "torrents") {
+                    TorrentsView()
+                }
+            }
+
             // Kids don't get History — Home already leads with "Watch Again".
             if !isChild {
                 Tab("History", systemImage: "clock.arrow.circlepath", value: "history") {

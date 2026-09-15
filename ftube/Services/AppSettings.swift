@@ -37,8 +37,37 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(remoteEnabled, forKey: Keys.remote) }
     }
 
+    // MARK: - Torrent streaming
+
+    /// TorrServer base URL — turns a magnet into an HTTP stream mpv can play.
+    @Published var torrServerURL: String {
+        didSet { UserDefaults.standard.set(torrServerURL, forKey: Keys.torrServer) }
+    }
+    /// Prowlarr base URL and API key, used for search across whatever indexers it has.
+    @Published var prowlarrURL: String {
+        didSet { UserDefaults.standard.set(prowlarrURL, forKey: Keys.prowlarr) }
+    }
+    @Published var prowlarrAPIKey: String {
+        didSet { UserDefaults.standard.set(prowlarrAPIKey, forKey: Keys.prowlarrKey) }
+    }
+    /// Hide releases this Apple TV can't decode in hardware.
+    ///
+    /// The A8 has no HEVC decode, so an x265 release either needs transcoding on the server or
+    /// won't play watchably. On by default because the failure is otherwise silent and ugly.
+    @Published var hideUnplayableReleases: Bool {
+        didSet { UserDefaults.standard.set(hideUnplayableReleases, forKey: Keys.hideUnplayable) }
+    }
+
+    var torrentStreamingConfigured: Bool {
+        TorrServerAPI(urlString: torrServerURL) != nil
+    }
+
     private enum Keys {
         static let server = "futube.serverURL"
+        static let torrServer = "ftube.torrServerURL"
+        static let prowlarr = "ftube.prowlarrURL"
+        static let prowlarrKey = "ftube.prowlarrAPIKey"
+        static let hideUnplayable = "ftube.hideUnplayableReleases"
         static let sponsorBlock = "ftube.sponsorBlockEnabled"
         static let sponsorCategories = "ftube.sponsorCategories"
         static let remote = "ftube.remoteEnabled"
@@ -68,6 +97,10 @@ final class AppSettings: ObservableObject {
         preferHighQuality = defaults.object(forKey: Keys.highQuality) as? Bool ?? false
         sponsorBlockEnabled = defaults.object(forKey: Keys.sponsorBlock) as? Bool ?? true
         remoteEnabled = defaults.object(forKey: Keys.remote) as? Bool ?? true
+        torrServerURL = defaults.string(forKey: Keys.torrServer) ?? ""
+        prowlarrURL = defaults.string(forKey: Keys.prowlarr) ?? ""
+        prowlarrAPIKey = defaults.string(forKey: Keys.prowlarrKey) ?? ""
+        hideUnplayableReleases = defaults.object(forKey: Keys.hideUnplayable) as? Bool ?? true
         if let raw = defaults.array(forKey: Keys.sponsorCategories) as? [String] {
             sponsorCategories = Set(raw.compactMap(SponsorCategory.init(rawValue:)))
         } else {
