@@ -225,7 +225,7 @@ struct TorrentSettingsView: View {
     var body: some View {
         Form {
             Section("TorrServer") {
-                TextField("192.168.1.105:8090", text: $torrDraft)
+                TextField("e.g. 192.168.1.50:8090", text: $torrDraft)
                     .autocorrectionDisabled()
                 Button {
                     settings.torrServerURL = torrDraft
@@ -240,9 +240,9 @@ struct TorrentSettingsView: View {
             }
 
             Section("Prowlarr") {
-                TextField("192.168.1.105:9696", text: $prowlarrDraft)
+                TextField("e.g. 192.168.1.50:9696", text: $prowlarrDraft)
                     .autocorrectionDisabled()
-                TextField("API key", text: $keyDraft)
+                TextField("Paste the Prowlarr API key", text: $keyDraft)
                     .autocorrectionDisabled()
                 Button {
                     settings.prowlarrURL = prowlarrDraft

@@ -7,6 +7,9 @@ final class ReleaseCell: UICollectionViewCell {
     private let titleLabel = UILabel()
     private let badgeStack = UIStackView()
     private let container = UIView()
+    /// Badges carry two tints: the focused plate is white, so their normal white-on-dark
+    /// colouring would be invisible on it.
+    private var badges: [(label: PaddedLabel, tint: UIColor, focusedTint: UIColor)] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -50,29 +53,53 @@ final class ReleaseCell: UICollectionViewCell {
     func configure(with release: TorrentRelease, playable: Bool) {
         titleLabel.text = release.title
         badgeStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        badges = []
 
-        badgeStack.addArrangedSubview(badge(release.quality.rawValue, tint: .white))
+        addBadge(release.quality.rawValue, tint: .white, focused: .black)
         // The codec badge is the one that matters on this hardware, so it's tinted when the
         // Apple TV can't decode it directly.
-        badgeStack.addArrangedSubview(
-            badge(release.codec.rawValue, tint: playable ? .white : .systemOrange)
-        )
-        badgeStack.addArrangedSubview(badge(release.sizeText, tint: .white))
-        badgeStack.addArrangedSubview(
-            badge(release.healthText, tint: release.isHealthy ? .systemGreen : .systemOrange)
-        )
-        badgeStack.addArrangedSubview(badge(release.indexer, tint: UIColor(white: 1, alpha: 0.5)))
+        if playable {
+            addBadge(release.codec.rawValue, tint: .white, focused: .black)
+        } else {
+            addBadge(release.codec.rawValue, tint: .systemOrange, focused: Self.darkOrange)
+        }
+        addBadge(release.sizeText, tint: .white, focused: .black)
+        if release.isHealthy {
+            addBadge(release.healthText, tint: .systemGreen, focused: Self.darkGreen)
+        } else {
+            addBadge(release.healthText, tint: .systemOrange, focused: Self.darkOrange)
+        }
+        addBadge(release.indexer,
+                 tint: UIColor(white: 1, alpha: 0.5),
+                 focused: UIColor(white: 0, alpha: 0.5))
+
+        applyBadgeTints()
     }
 
-    private func badge(_ text: String, tint: UIColor) -> UIView {
+    // Deeper shades that stay legible on the white focus plate.
+    private static let darkGreen = UIColor(red: 0.09, green: 0.42, blue: 0.16, alpha: 1)
+    private static let darkOrange = UIColor(red: 0.62, green: 0.32, blue: 0.00, alpha: 1)
+
+    private func addBadge(_ text: String, tint: UIColor, focused: UIColor) {
         let label = PaddedLabel()
         label.text = text
         label.font = .systemFont(ofSize: 18, weight: .semibold)
-        label.textColor = tint
-        label.backgroundColor = UIColor(white: 1, alpha: 0.10)
         label.layer.cornerRadius = 8
         label.clipsToBounds = true
-        return label
+        badges.append((label, tint, focused))
+        badgeStack.addArrangedSubview(label)
+    }
+
+    /// Repaints badges for the current focus state — on the white plate they need dark text on
+    /// a dark wash, otherwise white-on-white makes the row unreadable.
+    private func applyBadgeTints() {
+        let focused = isFocused
+        for badge in badges {
+            badge.label.textColor = focused ? badge.focusedTint : badge.tint
+            badge.label.backgroundColor = focused
+                ? UIColor(white: 0, alpha: 0.08)
+                : UIColor(white: 1, alpha: 0.10)
+        }
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
@@ -86,7 +113,7 @@ final class ReleaseCell: UICollectionViewCell {
                 self.titleLabel.textColor = .white
                 self.transform = .identity
             }
-            // Badges keep their own tints; only the plate and title invert.
+            self.applyBadgeTints()
         }, completion: nil)
     }
 }
