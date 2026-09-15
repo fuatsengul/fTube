@@ -212,40 +212,46 @@ struct TorrentSettingsView: View {
     @State private var torrDraft = ""
     @State private var prowlarrDraft = ""
     @State private var keyDraft = ""
-    @State private var status: String?
+    @State private var torrStatus: TestResult = .untested
+    @State private var prowlarrStatus: TestResult = .untested
     @State private var indexers: [String] = []
+
+    /// Per-service so one failure can't hide the other's result — a single joined string went
+    /// blank whenever both clients failed to build, which just looked like an empty box.
+    enum TestResult {
+        case untested, testing, ok(String), failed(String)
+    }
 
     var body: some View {
         Form {
             Section("TorrServer") {
-                TextField("http://192.168.1.105:8090", text: $torrDraft)
+                TextField("192.168.1.105:8090", text: $torrDraft)
                     .autocorrectionDisabled()
                 Button {
-                    settings.torrServerURL = torrDraft.trimmingCharacters(in: .whitespaces)
-                    Task { await test() }
+                    settings.torrServerURL = torrDraft
+                    Task { await testTorrServer() }
                 } label: {
                     Label("Save & Test", systemImage: "checkmark.circle")
                 }
-                if let status {
-                    Text(status).font(.callout).foregroundStyle(.secondary)
-                }
-                Text("Streams a torrent over HTTP so it plays without downloading the whole file first.")
+                statusRow(torrStatus)
+                Text("Streams a torrent over HTTP so it plays without downloading the whole file first. http:// is assumed if you leave it out.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section("Prowlarr") {
-                TextField("http://192.168.1.105:9696", text: $prowlarrDraft)
+                TextField("192.168.1.105:9696", text: $prowlarrDraft)
                     .autocorrectionDisabled()
                 TextField("API key", text: $keyDraft)
                     .autocorrectionDisabled()
                 Button {
-                    settings.prowlarrURL = prowlarrDraft.trimmingCharacters(in: .whitespaces)
-                    settings.prowlarrAPIKey = keyDraft.trimmingCharacters(in: .whitespaces)
-                    Task { await test() }
+                    settings.prowlarrURL = prowlarrDraft
+                    settings.prowlarrAPIKey = keyDraft
+                    Task { await testProwlarr() }
                 } label: {
                     Label("Save & Test", systemImage: "checkmark.circle")
                 }
+                statusRow(prowlarrStatus)
                 if !indexers.isEmpty {
                     LabeledContent("Indexers", value: indexers.joined(separator: ", "))
                 }
@@ -273,21 +279,52 @@ struct TorrentSettingsView: View {
         }
     }
 
-    private func test() async {
-        status = "Testing…"
-        var parts: [String] = []
-        if let api = TorrServerAPI(urlString: settings.torrServerURL) {
-            do { parts.append("TorrServer \(try await api.version())") }
-            catch { parts.append("TorrServer unreachable") }
+    @ViewBuilder
+    private func statusRow(_ result: TestResult) -> some View {
+        switch result {
+        case .untested:
+            EmptyView()
+        case .testing:
+            Label("Testing…", systemImage: "hourglass").foregroundStyle(.secondary)
+        case let .ok(detail):
+            Label(detail, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case let .failed(detail):
+            Label(detail, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
         }
-        if let api = ProwlarrAPI(urlString: settings.prowlarrURL, apiKey: settings.prowlarrAPIKey) {
-            do {
-                indexers = try await api.indexers()
-                parts.append("Prowlarr OK (\(indexers.count) indexers)")
-            } catch {
-                parts.append("Prowlarr: \(error.localizedDescription)")
-            }
+    }
+
+    private func testTorrServer() async {
+        torrStatus = .testing
+        guard let api = TorrServerAPI(urlString: settings.torrServerURL) else {
+            torrStatus = .failed("That doesn't look like an address — try 192.168.1.105:8090")
+            return
         }
-        status = parts.joined(separator: " · ")
+        do {
+            torrStatus = .ok("Connected — TorrServer \(try await api.version())")
+        } catch {
+            torrStatus = .failed("Couldn't reach it: \(error.localizedDescription)")
+        }
+    }
+
+    private func testProwlarr() async {
+        prowlarrStatus = .testing
+        indexers = []
+        guard !settings.prowlarrAPIKey.isEmpty else {
+            prowlarrStatus = .failed("Add the API key from Prowlarr → Settings → General.")
+            return
+        }
+        guard let api = ProwlarrAPI(urlString: settings.prowlarrURL, apiKey: settings.prowlarrAPIKey) else {
+            prowlarrStatus = .failed("That doesn't look like an address — try 192.168.1.105:9696")
+            return
+        }
+        do {
+            let found = try await api.indexers()
+            indexers = found
+            prowlarrStatus = found.isEmpty
+                ? .failed("Connected, but no indexers are enabled in Prowlarr.")
+                : .ok("Connected — \(found.count) indexer\(found.count == 1 ? "" : "s")")
+        } catch {
+            prowlarrStatus = .failed(error.localizedDescription)
+        }
     }
 }

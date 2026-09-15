@@ -11,8 +11,7 @@ struct TorrServerAPI {
     let baseURL: URL
 
     init?(urlString: String) {
-        let trimmed = urlString.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, let url = URL(string: trimmed), url.host != nil else { return nil }
+        guard let url = ServerURL.parse(urlString) else { return nil }
         self.baseURL = url
     }
 

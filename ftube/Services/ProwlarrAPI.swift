@@ -10,9 +10,7 @@ struct ProwlarrAPI {
     let apiKey: String
 
     init?(urlString: String, apiKey: String) {
-        let trimmed = urlString.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !apiKey.isEmpty,
-              let url = URL(string: trimmed), url.host != nil else { return nil }
+        guard !apiKey.isEmpty, let url = ServerURL.parse(urlString) else { return nil }
         self.baseURL = url
         self.apiKey = apiKey
     }
