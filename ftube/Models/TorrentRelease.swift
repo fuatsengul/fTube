@@ -37,7 +37,7 @@ struct TorrentRelease: Identifiable, Hashable {
     }
 
     enum Codec: String {
-        case h264 = "H.264", hevc = "HEVC", av1 = "AV1", other = "—"
+        case h264 = "H.264", hevc = "HEVC", av1 = "AV1", mpeg4 = "MPEG-4", other = "—"
 
         init(releaseName: String) {
             let name = releaseName.lowercased().replacingOccurrences(of: " ", with: ".")
@@ -46,16 +46,18 @@ struct TorrentRelease: Identifiable, Hashable {
             } else if name.contains("av1") {
                 self = .av1
             } else if name.contains("x264") || name.contains("h264") || name.contains("h.264")
-                        || name.contains("avc") || name.contains("xvid") || name.contains("divx") {
+                        || name.contains("avc") {
                 self = .h264
+            } else if name.contains("xvid") || name.contains("divx") {
+                self = .mpeg4
             } else {
                 self = .other
             }
         }
 
-        /// True when the A8 can hardware-decode it. HEVC decode arrived with A9, AV1 much later,
-        /// so anything else has to be transcoded or software-decoded.
-        var playsDirectly: Bool { self == .h264 }
+        /// True when the A8 can hardware-decode it. HEVC decode arrived with A9 and AV1 much
+        /// later; the older MPEG-4 codecs predate both and decode fine.
+        var playsDirectly: Bool { self == .h264 || self == .mpeg4 }
     }
 
     // MARK: Display

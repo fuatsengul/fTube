@@ -85,6 +85,9 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         let container = UISearchContainerViewController(searchController: searchController)
         let navigation = UINavigationController(rootViewController: container)
         navigation.isNavigationBarHidden = true
+        // The tab bar's section pill floats over the top-left corner; without this the search
+        // field renders underneath it.
+        navigation.additionalSafeAreaInsets.top = 60
         return navigation
     }
 

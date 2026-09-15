@@ -18,6 +18,12 @@ struct TorrentsView: View {
 
     private var isChild: Bool { profiles.current?.isChild ?? false }
 
+    private static var debugQuery: String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-torrentquery"), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }
+
     var body: some View {
         Group {
             if isChild {
@@ -35,7 +41,9 @@ struct TorrentsView: View {
                     onQueryChanged: scheduleSearch,
                     onSelect: open,
                     isPlayable: { !settings.hideUnplayableReleases || $0.codec.playsDirectly },
-                    emptyMessage: emptyMessage
+                    emptyMessage: emptyMessage,
+                    // Debug: `-torrentquery <text>` pre-fills the search bar.
+                    initialQuery: Self.debugQuery
                 )
                 .ignoresSafeArea()
             }

@@ -35,6 +35,8 @@ struct TorrentSearchContainer: UIViewControllerRepresentable {
     let onSelect: (TorrentRelease) -> Void
     let isPlayable: (TorrentRelease) -> Bool
     let emptyMessage: String
+    /// Debug only: pre-fills the search bar so results can be inspected without the keyboard.
+    var initialQuery: String?
 
     func makeCoordinator() -> Coordinator { Coordinator(onQueryChanged: onQueryChanged) }
 
@@ -52,6 +54,10 @@ struct TorrentSearchContainer: UIViewControllerRepresentable {
         results.onResultsFocused = { [weak searchController] in
             searchController?.searchBar.resignFirstResponder()
         }
+        // Setting the text drives searchResultsUpdater exactly as typing would.
+        if let initialQuery, !initialQuery.isEmpty {
+            searchController.searchBar.text = initialQuery
+        }
         context.coordinator.results = results
 
         // The search container must be a navigation controller's root — that's the structure
@@ -60,6 +66,9 @@ struct TorrentSearchContainer: UIViewControllerRepresentable {
         let container = UISearchContainerViewController(searchController: searchController)
         let navigation = UINavigationController(rootViewController: container)
         navigation.isNavigationBarHidden = true
+        // The tab bar's section pill floats over the top-left corner; without this the search
+        // field renders underneath it.
+        navigation.additionalSafeAreaInsets.top = 60
         return navigation
     }
 
