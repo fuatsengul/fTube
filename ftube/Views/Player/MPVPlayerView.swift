@@ -55,6 +55,12 @@ struct MPVPlayerScreen: View {
     var audioTracks: [AudioTrack] = []
     /// SponsorBlock segments to skip past.
     var sponsorSegments: [SponsorSegment] = []
+    /// Publish generic metadata to the system instead of the real title.
+    ///
+    /// Now Playing is device-level: every member of the Home sees it on their lock screen,
+    /// whichever tvOS user is signed in. For torrent playback that would broadcast the raw
+    /// release name, so only the on-screen title stays real.
+    var anonymousNowPlaying = false
     let onExit: () -> Void
 
     /// Called on each tick while video is actually playing (drives kids' screen-time budget).
@@ -112,6 +118,7 @@ struct MPVPlayerScreen: View {
          captions: [Caption] = [],
          audioTracks: [AudioTrack] = [],
          sponsorSegments: [SponsorSegment] = [],
+         anonymousNowPlaying: Bool = false,
          onPlaybackTick: ((Double) -> Bool)? = nil,
          onProgress: ((Double, Double) -> Void)? = nil,
          onExit: @escaping () -> Void) {
@@ -123,6 +130,7 @@ struct MPVPlayerScreen: View {
         self.captions = captions
         self.audioTracks = audioTracks
         self.sponsorSegments = sponsorSegments
+        self.anonymousNowPlaying = anonymousNowPlaying
         self.onPlaybackTick = onPlaybackTick
         self.onProgress = onProgress
         self.onExit = onExit
@@ -132,6 +140,12 @@ struct MPVPlayerScreen: View {
     }
 
     private var isLive: Bool { source.isLive }
+
+    // What the system — and so every lock screen in the Home — is told. The player's own UI
+    // always shows the real title; only this is held back.
+    private var publishedTitle: String { anonymousNowPlaying ? "fTube Player" : title }
+    private var publishedChannel: String { anonymousNowPlaying ? "" : channel }
+    private var publishedArtwork: URL? { anonymousNowPlaying ? nil : thumbnailURL }
     private var displayTime: Double { scrubMode ? scrubTime : currentTime }
     private var progress: Double { duration > 0 ? min(max(displayTime / duration, 0), 1) : 0 }
     private var scrubberHot: Bool { scrubMode || focus == .scrubber }
@@ -392,7 +406,8 @@ struct MPVPlayerScreen: View {
             holder.controller?.seek(by: delta)
             currentTime = clampTime(currentTime + delta)
         }
-        np.begin(title: title, channel: channel, duration: duration, artworkURL: thumbnailURL)
+        np.begin(title: publishedTitle, channel: publishedChannel,
+                 duration: duration, artworkURL: publishedArtwork)
     }
 
     private func tick() {
@@ -663,9 +678,9 @@ struct MPVPlayerScreen: View {
     /// so refresh Now Playing and re-assert the session, then restore any chosen subtitle.
     private func handleFileLoaded() {
         NowPlaying.shared.activateAudioSession()
-        NowPlaying.shared.begin(title: title, channel: channel,
+        NowPlaying.shared.begin(title: publishedTitle, channel: publishedChannel,
                                 duration: holder.controller?.duration ?? duration,
-                                artworkURL: thumbnailURL)
+                                artworkURL: publishedArtwork)
         reapplySubtitleIfNeeded()
     }
 

@@ -24,6 +24,8 @@ struct TorrentPlayerView: View {
             ),
             title: playback.title,
             channel: playback.fileName,
+            // Now Playing reaches every phone in the Home, so the release name stays local.
+            anonymousNowPlaying: true,
             onProgress: { seconds, total in
                 library.saveResume(videoID: resumeKey, seconds: seconds, duration: total)
             },
