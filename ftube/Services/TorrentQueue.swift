@@ -10,16 +10,26 @@ struct QueuedTorrent: Identifiable, Equatable {
     var file: TorrentFile?
     var state: State
     var stats: TorrServerAPI.TorrentStats?
-    /// Bytes of the head we've pulled into TorrServer's cache, so playback starts smoothly.
+    /// Bytes we've pulled so far. Counted here rather than read from the server because this
+    /// is cumulative and monotonic — the server's cache figure moves both ways.
     var bufferedBytes: Int64 = 0
+    /// Size of the file being fetched, so progress can be a percentage.
+    var totalBytes: Int64 = 0
+    /// True once the whole file has been pulled onto the server.
+    var isComplete = false
+
+    var progress: Double {
+        guard totalBytes > 0 else { return 0 }
+        return min(Double(bufferedBytes) / Double(totalBytes), 1)
+    }
     /// Bytes per second of video, from the file size and its probed duration. Lets the banner
     /// talk in minutes of runway, which is what actually tells you whether it'll play through.
     var bytesPerSecondOfVideo: Double?
 
-    /// Seconds of video currently cached on the server.
+    /// Seconds of video banked so far.
     var bufferedSeconds: Double? {
-        guard let rate = bytesPerSecondOfVideo, rate > 0, let stats else { return nil }
-        return Double(stats.cachedBytes) / rate
+        guard let rate = bytesPerSecondOfVideo, rate > 0 else { return nil }
+        return Double(bufferedBytes) / rate
     }
 
     static func runwayText(_ seconds: Double) -> String {
@@ -47,19 +57,12 @@ struct QueuedTorrent: Identifiable, Equatable {
             if let stats { return "Buffering \(stats.cachedText) · \(stats.downloadText)" }
             return String(format: "Buffering %.0f MB…", Double(bufferedBytes) / 1_000_000)
         case .ready:
-            guard let stats else { return "Ready to play" }
-            // Keep reporting movement: a static "Ready" looked like it had stopped.
-            if let seconds = bufferedSeconds {
-                // The rate only earns its space while something is actually being pulled;
-                // TorrServer idles once the target's met and nothing is reading.
-                return stats.downloadBytesPerSecond > 0
-                    ? "Ready · \(Self.runwayText(seconds)) · \(stats.downloadText)"
-                    : "Ready · \(Self.runwayText(seconds)) buffered"
+            if isComplete { return "Ready · fully downloaded" }
+            let percent = Int(progress * 100)
+            if let stats, stats.downloadBytesPerSecond > 0 {
+                return "Ready · \(percent)% · \(stats.downloadText)"
             }
-            if stats.downloadBytesPerSecond > 0 {
-                return "Ready · \(stats.cachedText) · \(stats.downloadText)"
-            }
-            return "Ready · \(stats.cachedText) cached"
+            return "Ready · \(percent)% downloaded"
         case let .failed(reason):
             return reason
         }
@@ -154,22 +157,44 @@ final class TorrentQueue: ObservableObject {
             return
         }
         let rate = items.first { $0.id == id }?.bytesPerSecondOfVideo
-        let target = rate.map { Int64($0 * targetRunwaySeconds) } ?? fallbackBufferBytes
+        let playableAt = rate.map { Int64($0 * targetRunwaySeconds) } ?? fallbackBufferBytes
+        update(id) { $0.totalBytes = file.lengthBytes }
 
+        // Keep going to the end of the file rather than stopping once it's playable: the whole
+        // point of the queue is that it's banked by the time you sit down. TorrServer only
+        // fetches while something reads, so this loop is what keeps it moving.
         var fetched: Int64 = 0
-        let chunk: Int64 = 4 * 1024 * 1024
-        while fetched < target, !Task.isCancelled {
+        var markedReady = false
+        let chunk: Int64 = 8 * 1024 * 1024
+
+        while fetched < file.lengthBytes, !Task.isCancelled {
             var request = URLRequest(url: url)
-            request.timeoutInterval = 60
+            request.timeoutInterval = 120
             request.setValue("bytes=\(fetched)-\(fetched + chunk - 1)", forHTTPHeaderField: "Range")
             guard let (data, _) = try? await URLSession.shared.data(for: request), !data.isEmpty else {
-                break   // a stalled swarm — let it be playable anyway and stall in the player
+                // A stalled swarm. Leave it playable and let the player deal with it, but give
+                // the peers a moment before trying the same range again.
+                if !markedReady {
+                    update(id) { $0.state = .ready }
+                    markedReady = true
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                continue
             }
             fetched += Int64(data.count)
             update(id) { $0.bufferedBytes = fetched }
+
+            if !markedReady, fetched >= playableAt {
+                update(id) { $0.state = .ready }
+                markedReady = true
+            }
         }
+
         guard !Task.isCancelled else { return }
-        update(id) { $0.state = .ready }
+        update(id) {
+            $0.state = .ready
+            $0.isComplete = $0.bufferedBytes >= file.lengthBytes
+        }
     }
 
     /// Polls until the item leaves the queue, so a ready torrent still shows its live rate
