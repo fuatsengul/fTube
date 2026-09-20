@@ -77,8 +77,30 @@ struct TorrServerAPI {
             uploadBytesPerSecond: dto.upload_speed ?? 0,
             seeders: dto.connected_seeders ?? 0,
             peers: dto.active_peers ?? 0,
+            cachedBytes: dto.preloaded_bytes ?? 0,
             state: dto.stat_string ?? ""
         )
+    }
+
+    /// Duration of a file in seconds, via TorrServer's ffprobe endpoint.
+    ///
+    /// Needed to express buffering in minutes of video rather than megabytes: MB means nothing
+    /// without the bitrate, and the cache is a sliding window so a percentage of the file would
+    /// be misleading too.
+    func durationSeconds(hash: String, index: Int) async -> Double? {
+        let url = baseURL.appendingPathComponent("ffp")
+            .appendingPathComponent(hash)
+            .appendingPathComponent(String(index))
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let probe = try? JSONDecoder().decode(ProbeDTO.self, from: data) else { return nil }
+        // The container's own duration is most reliable; fall back to the first stream's.
+        if let d = probe.format?.duration, let seconds = Double(d), seconds > 0 { return seconds }
+        for stream in probe.streams ?? [] {
+            if let d = stream.duration, let seconds = Double(d), seconds > 0 { return seconds }
+        }
+        return nil
     }
 
     /// Drops a torrent from the server, freeing its cache.
@@ -97,6 +119,8 @@ struct TorrServerAPI {
         let uploadBytesPerSecond: Double
         let seeders: Int
         let peers: Int
+        /// How much of the file TorrServer currently holds.
+        let cachedBytes: Int64
         let state: String
 
         /// Mbit/s is the unit that matters here — it compares directly against a video's
@@ -104,6 +128,10 @@ struct TorrServerAPI {
         static func rateText(_ bytesPerSecond: Double) -> String {
             let mbit = bytesPerSecond * 8 / 1_000_000
             return mbit >= 10 ? String(format: "%.0f Mbps", mbit) : String(format: "%.1f Mbps", mbit)
+        }
+
+        var cachedText: String {
+            String(format: "%.0f MB", Double(cachedBytes) / 1_000_000)
         }
 
         var downloadText: String { Self.rateText(downloadBytesPerSecond) }
@@ -173,11 +201,19 @@ struct TorrServerAPI {
         let file_stats: [FileDTO]?
     }
 
+    private struct ProbeDTO: Decodable {
+        struct Stream: Decodable { let duration: String? }
+        struct Format: Decodable { let duration: String? }
+        let streams: [Stream]?
+        let format: Format?
+    }
+
     private struct StatsDTO: Decodable {
         let download_speed: Double?
         let upload_speed: Double?
         let connected_seeders: Int?
         let active_peers: Int?
+        let preloaded_bytes: Int64?
         let stat_string: String?
     }
 

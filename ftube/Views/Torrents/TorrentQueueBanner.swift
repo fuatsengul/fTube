@@ -100,7 +100,7 @@ private struct TorrentQueueRow: View {
             .padding(.leading, 10)
             .padding(.trailing, 22)
             .padding(.vertical, 9)
-            .frame(maxWidth: 560)
+            .frame(maxWidth: 640)
             .background(Capsule().fill(focused ? .white : .black.opacity(0.55)))
             .overlay(Capsule().strokeBorder(.white.opacity(focused ? 0 : 0.12), lineWidth: 1))
             .scaleEffect(focused ? 1.04 : 1)
