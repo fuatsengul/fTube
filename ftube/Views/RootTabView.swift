@@ -127,12 +127,12 @@ struct RootTabView: View {
         }
         // Only the screen-time pill stays pinned; the profile lives in the sidebar.
         .overlay(alignment: .topTrailing) {
-            VStack(alignment: .trailing, spacing: 16) {
+            VStack(alignment: .trailing, spacing: 12) {
                 ScreenTimePill()
                 TorrentQueueBanner()
             }
             .padding(.trailing, 60)
-            .padding(.top, 30)
+            .padding(.top, 4)
         }
         .overlay(alignment: .bottom) {
             if let status = coordinator.remoteStatus {

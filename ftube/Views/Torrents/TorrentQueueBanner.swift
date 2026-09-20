@@ -43,6 +43,9 @@ struct TorrentQueueBanner: View {
     }
 }
 
+/// Styled to match the sidebar's section pill in the opposite corner — same capsule, same
+/// height, just wider to fit a title and its status. Keeping it in that chrome band is what
+/// stops it sitting on top of the content grid.
 private struct TorrentQueueRow: View {
     let item: QueuedTorrent
     let action: () -> Void
@@ -56,9 +59,9 @@ private struct TorrentQueueRow: View {
 
     private var icon: String {
         switch item.state {
-        case .resolving, .buffering: return "arrow.down.circle"
-        case .ready: return "play.circle.fill"
-        case .failed: return "exclamationmark.triangle.fill"
+        case .resolving, .buffering: return "arrow.down"
+        case .ready: return "play.fill"
+        case .failed: return "exclamationmark"
         }
     }
 
@@ -69,37 +72,37 @@ private struct TorrentQueueRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 14) {
-                if case .resolving = item.state {
-                    ProgressView().scaleEffect(0.8).frame(width: 26)
-                } else {
-                    Image(systemName: icon)
-                        .font(.system(size: 24))
-                        .foregroundStyle(focused ? .black : tint)
-                        .frame(width: 26)
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(focused ? .black.opacity(0.10) : .white.opacity(0.15))
+                        .frame(width: 40, height: 40)
+                    if case .resolving = item.state {
+                        ProgressView().scaleEffect(0.7)
+                    } else {
+                        Image(systemName: icon)
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(focused ? .black : tint)
+                    }
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title)
-                        .font(.system(size: 22, weight: .semibold))
-                        .lineLimit(1)
-                    Text(item.statusText)
-                        .font(.system(size: 18).monospacedDigit())
-                        .foregroundStyle(focused ? .black.opacity(0.6) : .white.opacity(0.6))
-                        .lineLimit(1)
-                }
+
+                Text(item.title)
+                    .font(.system(size: 24, weight: .bold))
+                    .lineLimit(1)
+
+                Text(item.statusText)
+                    .font(.system(size: 20).monospacedDigit())
+                    .foregroundStyle(focused ? .black.opacity(0.55) : .white.opacity(0.55))
+                    .lineLimit(1)
+                    .layoutPriority(-1)   // the title keeps its room; status truncates first
             }
             .foregroundStyle(focused ? .black : .white)
-            .frame(maxWidth: 420, alignment: .leading)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 14)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(focused ? .white : .black.opacity(0.8))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(.white.opacity(focused ? 0 : 0.2), lineWidth: 1)
-            )
+            .padding(.leading, 10)
+            .padding(.trailing, 22)
+            .padding(.vertical, 9)
+            .frame(maxWidth: 560)
+            .background(Capsule().fill(focused ? .white : .black.opacity(0.55)))
+            .overlay(Capsule().strokeBorder(.white.opacity(focused ? 0 : 0.12), lineWidth: 1))
             .scaleEffect(focused ? 1.04 : 1)
             .animation(.easeOut(duration: 0.15), value: focused)
         }
