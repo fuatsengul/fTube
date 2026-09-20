@@ -1,5 +1,40 @@
 import SwiftUI
 
+/// Polls TorrServer for transfer stats while a torrent is playing.
+///
+/// Worth showing: when a stream stutters, the question is always whether the swarm is keeping
+/// up, and the download rate against the video's bitrate answers it immediately.
+@MainActor
+final class TorrentStatsMonitor: ObservableObject {
+    @Published private(set) var line: String?
+
+    private var task: Task<Void, Never>?
+
+    func start(api: TorrServerAPI, hash: String) {
+        task?.cancel()
+        task = Task { [weak self] in
+            while !Task.isCancelled {
+                if let stats = try? await api.stats(hash: hash) {
+                    self?.line = Self.format(stats)
+                }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+    }
+
+    private static func format(_ s: TorrServerAPI.TorrentStats) -> String {
+        var parts = ["↓ \(s.downloadText)", "↑ \(s.uploadText)"]
+        parts.append("\(s.seeders) seed\(s.seeders == 1 ? "" : "s")")
+        if s.peers > s.seeders { parts.append("\(s.peers) peers") }
+        return parts.joined(separator: "   ")
+    }
+}
+
 /// Plays a torrent stream through the existing mpv player.
 ///
 /// There's no quality or audio-track list to build here: the file is whatever the release
@@ -8,6 +43,7 @@ struct TorrentPlayerView: View {
     let playback: TorrentPlayback
 
     @EnvironmentObject private var library: Library
+    @StateObject private var stats = TorrentStatsMonitor()
     @Environment(\.dismiss) private var dismiss
 
     /// Resume is keyed by torrent hash + file, since these have no video id.
@@ -26,6 +62,7 @@ struct TorrentPlayerView: View {
             channel: playback.fileName,
             // Now Playing reaches every phone in the Home, so the release name stays local.
             anonymousNowPlaying: true,
+            statusLine: stats.line,
             onProgress: { seconds, total in
                 library.saveResume(videoID: resumeKey, seconds: seconds, duration: total)
             },
@@ -34,11 +71,18 @@ struct TorrentPlayerView: View {
                 dismiss()
             }
         )
+        .onAppear {
+            if let api = TorrServerAPI(urlString: playback.serverURL) {
+                stats.start(api: api, hash: playback.hash)
+            }
+        }
+        .onDisappear { stats.stop() }
     }
 
     /// Drops the torrent from TorrServer on the way out so its cache is freed for whatever
     /// gets played next — the cache is capped, and stale torrents evict live pieces.
     private func releaseTorrent() {
+        stats.stop()
         guard let api = TorrServerAPI(urlString: playback.serverURL) else { return }
         let hash = playback.hash
         Task.detached { await api.remove(hash: hash) }

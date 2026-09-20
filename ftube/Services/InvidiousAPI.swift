@@ -208,11 +208,15 @@ private struct IVThumbnail: Decodable {
 }
 
 private extension Array where Element == IVThumbnail {
-    /// Best (largest) video thumbnail available.
+    /// The smallest thumbnail that still covers how large a card actually draws.
+    ///
+    /// Taking the largest meant every card fetched maxres (1280x720) to display it at ~265pt:
+    /// several times the bytes over the wire and several times the decode and memory cost, for
+    /// detail that is never visible on screen.
     func bestVideoThumbnail(baseURL: URL) -> URL? {
-        let sorted = self.sorted { ($0.width ?? 0) > ($1.width ?? 0) }
-        // Prefer a mid/high thumbnail that reliably exists rather than maxres.
-        return sorted.first?.resolved(baseURL: baseURL)
+        let byWidth = self.sorted { ($0.width ?? 0) < ($1.width ?? 0) }
+        let adequate = byWidth.first { ($0.width ?? 0) >= 640 }
+        return (adequate ?? byWidth.last)?.resolved(baseURL: baseURL)
     }
 
     func firstResolved(baseURL: URL) -> URL? {

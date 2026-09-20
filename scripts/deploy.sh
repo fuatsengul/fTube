@@ -101,7 +101,13 @@ import json, sys
 with open(sys.argv[1]) as handle:
     devices = json.load(handle)["result"]["devices"]
 
-tvs = [d for d in devices if d.get("hardwareProperties", {}).get("deviceType") == "appleTV"]
+# Simulators are listed here too, and report themselves as paired and connected. Without
+# the reality check a booted "Apple TV" simulator gets picked over the real device, and the
+# build quietly comes out as a simulator binary that cannot be installed.
+# (No apostrophes in here: this block is inside a single-quoted shell string.)
+tvs = [d for d in devices
+       if d.get("hardwareProperties", {}).get("deviceType") == "appleTV"
+       and d.get("hardwareProperties", {}).get("reality") == "physical"]
 paired = [d for d in tvs if d.get("connectionProperties", {}).get("pairingState") == "paired"]
 ready = [d for d in paired
          if d.get("connectionProperties", {}).get("tunnelState") != "unavailable"]
@@ -113,7 +119,7 @@ if chosen:
 
 read -r DEVICE_ID DEVICE_NAME <<<"$DEVICE_INFO"
 
-[ -n "${DEVICE_ID:-}" ] || fail "No paired Apple TV found.
+[ -n "${DEVICE_ID:-}" ] || fail "No paired physical Apple TV found (simulators don't count).
          Wake the Apple TV, check it's on the same network, and make sure it's still paired
          under Xcode > Window > Devices and Simulators."
 echo "    $DEVICE_NAME ($DEVICE_ID)"
@@ -151,7 +157,10 @@ rm -f "$BUILD_LOG"
 
 APP_PATH="$ROOT/$DERIVED_DATA/Build/Products/$CONFIGURATION-appletvos/$SCHEME.app"
 [ -d "$APP_PATH" ] || fail "Build reported success but $SCHEME.app isn't where expected:
-         $APP_PATH"
+         $APP_PATH
+
+         That usually means the build resolved to a different platform than the device —
+         check which device was chosen above."
 
 # --- Install ---------------------------------------------------------------------------------
 

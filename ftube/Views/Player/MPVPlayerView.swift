@@ -55,6 +55,8 @@ struct MPVPlayerScreen: View {
     var audioTracks: [AudioTrack] = []
     /// SponsorBlock segments to skip past.
     var sponsorSegments: [SponsorSegment] = []
+    /// An extra line under the title in the OSD — used for live torrent transfer rates.
+    var statusLine: String?
     /// Publish generic metadata to the system instead of the real title.
     ///
     /// Now Playing is device-level: every member of the Home sees it on their lock screen,
@@ -119,6 +121,7 @@ struct MPVPlayerScreen: View {
          audioTracks: [AudioTrack] = [],
          sponsorSegments: [SponsorSegment] = [],
          anonymousNowPlaying: Bool = false,
+         statusLine: String? = nil,
          onPlaybackTick: ((Double) -> Bool)? = nil,
          onProgress: ((Double, Double) -> Void)? = nil,
          onExit: @escaping () -> Void) {
@@ -131,6 +134,7 @@ struct MPVPlayerScreen: View {
         self.audioTracks = audioTracks
         self.sponsorSegments = sponsorSegments
         self.anonymousNowPlaying = anonymousNowPlaying
+        self.statusLine = statusLine
         self.onPlaybackTick = onPlaybackTick
         self.onProgress = onProgress
         self.onExit = onExit
@@ -240,6 +244,13 @@ struct MPVPlayerScreen: View {
                     .font(.system(size: 42, weight: .bold))
                     .lineLimit(1)
                     .shadow(color: .black.opacity(0.5), radius: 6, y: 1)
+
+                if let statusLine {
+                    Text(statusLine)
+                        .font(.system(size: 24, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.7))
+                        .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+                }
 
                 if isLive {
                     HStack(spacing: 12) {

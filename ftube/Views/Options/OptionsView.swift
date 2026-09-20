@@ -41,9 +41,9 @@ struct OptionsView: View {
             title: "Options",
             systemImage: "gearshape.fill",
             sections: [
-                CategorySection(items: [.server, .playback, .torrents, .remote]),
+                CategorySection(id: "general", items: [.server, .playback, .torrents, .remote]),
                 CategorySection("Privacy & Family", items: [.sponsorBlock, .parental, .hidden]),
-                CategorySection(items: [.about]),
+                CategorySection(id: "about", items: [.about]),
             ],
             selection: $section
         ) { section in

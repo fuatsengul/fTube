@@ -4,8 +4,30 @@ import Network
 /// A request arriving from a phone, laptop or browser extension.
 struct RemotePlayRequest: Identifiable, Equatable {
     let id = UUID()
-    let videoID: String
-    let startSeconds: Int?
+    let kind: Kind
+
+    enum Kind: Equatable {
+        case youtube(videoID: String, startSeconds: Int?)
+        /// A magnet link, streamed through TorrServer rather than Invidious.
+        case magnet(String)
+    }
+}
+
+/// Recognises a magnet link, or a bare info hash, in pasted text.
+enum MagnetLink {
+    /// Info hashes are 40 hex characters (SHA-1) or 64 (SHA-256).
+    private static func isInfoHash(_ s: String) -> Bool {
+        (s.count == 40 || s.count == 64)
+            && s.allSatisfy { $0.isHexDigit }
+    }
+
+    static func magnet(from text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("magnet:?") { return trimmed }
+        // A bare hash is easy to paste from an indexer, so accept it and build the magnet.
+        if isInfoHash(trimmed) { return "magnet:?xt=urn:btih:\(trimmed)" }
+        return nil
+    }
 }
 
 /// A tiny HTTP server so you can push a YouTube link to the Apple TV instead of typing a search
@@ -28,6 +50,8 @@ final class RemoteServer: ObservableObject {
     @Published private(set) var addressText: String?
     /// Set when a client asks for something; `RootTabView` observes this and starts playback.
     @Published var request: RemotePlayRequest?
+    /// Set by the app: magnets are only accepted when torrent streaming is configured.
+    var acceptsMagnets = false
 
     /// Guarded because it's written from the UI and read on the connection queue.
     private let lock = NSLock()
@@ -225,18 +249,40 @@ final class RemoteServer: ObservableObject {
                 .flatMap { $0.removingPercentEncoding ?? $0 }
         }
 
-        guard let raw, let videoID = YouTubeLink.videoID(from: raw) else {
-            sendJSON(["error": "No YouTube link found in that."],
+        guard let raw else {
+            sendJSON(["error": "Nothing to play in that."],
+                     status: "400 Bad Request", on: connection)
+            return
+        }
+
+        // A magnet is checked first: a magnet's display name can contain something that looks
+        // like a video id, and the link type is unambiguous from its scheme.
+        if let magnet = MagnetLink.magnet(from: raw) {
+            guard acceptsMagnets else {
+                sendJSON(["error": "Torrent streaming isn't set up in fTube Options."],
+                         status: "409 Conflict", on: connection)
+                return
+            }
+            DispatchQueue.main.async {
+                self.request = RemotePlayRequest(kind: .magnet(magnet))
+            }
+            FTLog("remote: magnet accepted")
+            sendJSON(["ok": true, "kind": "magnet"], on: connection)
+            return
+        }
+
+        guard let videoID = YouTubeLink.videoID(from: raw) else {
+            sendJSON(["error": "That isn't a YouTube link or a magnet."],
                      status: "400 Bad Request", on: connection)
             return
         }
 
         let start = YouTubeLink.startSeconds(from: raw)
         DispatchQueue.main.async {
-            self.request = RemotePlayRequest(videoID: videoID, startSeconds: start)
+            self.request = RemotePlayRequest(kind: .youtube(videoID: videoID, startSeconds: start))
         }
         FTLog("remote: play \(videoID)")
-        sendJSON(["ok": true, "videoId": videoID], on: connection)
+        sendJSON(["ok": true, "kind": "youtube", "videoId": videoID], on: connection)
     }
 
     // MARK: - Responses

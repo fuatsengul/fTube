@@ -57,48 +57,36 @@ struct VideoShelf: View {
 
 /// A responsive grid of video cards (Home / Channels / History / Saved).
 ///
-/// Cards are sized to fill the width available, so the grid gains columns where there's room —
-/// four beside an in-view category menu, five across a full-width screen.
+/// A thin SwiftUI face over a UIKit collection view — see `VideoGridCollection` for why.
+/// Building this view does no per-card work at all, so the grid costs nothing when the
+/// surrounding view re-renders (which, with a focus-driven category menu, is constantly).
 struct VideoGrid: View {
+    @EnvironmentObject private var library: Library
+    @EnvironmentObject private var profiles: ProfileStore
+    @EnvironmentObject private var coordinator: PlaybackCoordinator
+
     let videos: [Video]
-    /// Called when the last card appears, so more can be paged in.
+    /// Called as the end of the list comes into view, so more can be paged in.
     var onReachEnd: (() -> Void)?
+    /// Where to record the focused card, so returning to this grid lands back on it.
+    var focusMemory: GridFocusMemory?
+    /// Identifies this grid within that memory — a Home category id, say.
+    var focusKey: String = "default"
     let onSelect: (Video) -> Void
 
-    private let targetWidth: CGFloat = 265
-    private let spacing: CGFloat = 34
-    private let margin: CGFloat = 40
-    private let minimumColumns = 3
-
     var body: some View {
-        GeometryReader { geometry in
-            let layout = layout(for: geometry.size.width)
-            ScrollView {
-                LazyVGrid(columns: layout.columns, alignment: .leading, spacing: 34) {
-                    ForEach(videos) { video in
-                        VideoCard(video: video, width: layout.cardWidth) { onSelect(video) }
-                            .onAppear {
-                                if video.id == videos.last?.id { onReachEnd?() }
-                            }
-                    }
-                }
-                .padding(.horizontal, margin)
-                .padding(.top, 20)
-                .padding(.bottom, 50)
-            }
-        }
-    }
-
-    /// Snapped to a coarse step so a few points of width change can't reflow the grid under
-    /// the focus engine.
-    private func layout(for width: CGFloat) -> (columns: [GridItem], cardWidth: CGFloat) {
-        let settled = max((width / 20).rounded(.down) * 20, targetWidth)
-        let available = max(settled - margin * 2, targetWidth)
-        let fitting = Int((available + spacing) / (targetWidth + spacing))
-        let count = max(minimumColumns, fitting)
-        let card = ((available - spacing * CGFloat(count - 1)) / CGFloat(count)).rounded(.down)
-        return (Array(repeating: GridItem(.fixed(card), spacing: spacing, alignment: .topLeading),
-                      count: count), card)
+        VideoGridCollection(
+            videos: videos,
+            resumePositions: library.resumePositions,
+            menuProvider: { video in
+                VideoActionsProvider(library: library, profiles: profiles, coordinator: coordinator)
+                    .menu(for: video)
+            },
+            focusMemory: focusMemory,
+            focusKey: focusKey,
+            onReachEnd: onReachEnd,
+            onSelect: onSelect
+        )
     }
 }
 

@@ -7,12 +7,20 @@ protocol CategoryItem: Identifiable, Hashable {
 }
 
 /// A group of menu entries, optionally under a heading — the "Genres" grouping in the TV app.
+///
+/// The id is derived from the heading rather than freshly generated, because these groups are
+/// usually built in a computed property that re-runs on every body pass. A new id each pass made
+/// `ForEach` treat the whole menu as new rows and tear it down and rebuild it — including the
+/// focus bindings — every single time focus moved.
 struct CategorySection<Item: CategoryItem>: Identifiable {
-    let id = UUID()
+    let id: String
     var title: String?
     var items: [Item]
 
-    init(_ title: String? = nil, items: [Item]) {
+    init(_ title: String? = nil, id: String? = nil, items: [Item]) {
+        // Untitled groups fall back to their first entry, so two of them in the same menu
+        // can't collide on one id and knock each other out of the `ForEach`.
+        self.id = id ?? title ?? items.first.map { "item:\($0.id)" } ?? "__empty"
         self.title = title
         self.items = items
     }
@@ -31,7 +39,14 @@ struct CategoryLayout<Item: CategoryItem, Content: View>: View {
     @ViewBuilder let content: (Item) -> Content
 
     @FocusState private var focusedItem: Item?
+    /// Pending "focus settled here, switch to it" — cancelled if focus moves on first.
+    @State private var pendingSelection: Task<Void, Never>?
     private var menuHasFocus: Bool { focusedItem != nil }
+
+    /// How long focus has to rest on a row before its content is loaded. Long enough that
+    /// scrolling past eight channels no longer fires eight category loads, short enough that
+    /// deliberately landing on a row still feels immediate.
+    private let settleDelay: Duration = .milliseconds(220)
 
     /// Flat list of entries.
     init(title: String,
@@ -62,10 +77,27 @@ struct CategoryLayout<Item: CategoryItem, Content: View>: View {
             menu
             content(selection)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                // Keeps the content a focus region of its own: default focus inside it applies
+                // when you step into it, not while you're still on the menu.
+                .focusSection()
         }
         // Land on the category menu rather than the app sidebar, so the sidebar drops back to
         // its icon rail as soon as the screen appears.
         .defaultFocus($focusedItem, selection)
+        // Browsing the menu still follows focus — the TV app's Library feel — but only once
+        // focus has actually come to rest. Swiping down the menu used to commit every row it
+        // passed through, so each swipe tore down the grid and kicked off a network fetch for
+        // a category the viewer never meant to open.
+        .onChange(of: focusedItem) { _, item in
+            pendingSelection?.cancel()
+            guard let item, item != selection else { return }
+            pendingSelection = Task {
+                try? await Task.sleep(for: settleDelay)
+                guard !Task.isCancelled else { return }
+                selection = item
+            }
+        }
+        .onDisappear { pendingSelection?.cancel() }
     }
 
     private var menu: some View {
@@ -86,6 +118,8 @@ struct CategoryLayout<Item: CategoryItem, Content: View>: View {
                             isSelected: item == selection,
                             isMenuFocused: menuHasFocus
                         ) {
+                            // Pressing select shouldn't wait out the settle delay.
+                            pendingSelection?.cancel()
                             selection = item
                         }
                         .focused($focusedItem, equals: item)
@@ -153,10 +187,5 @@ private struct CategoryRow<Item: CategoryItem>: View {
         .buttonStyle(BareButtonStyle())
         .focusEffectDisabled()
         .focused($focused)
-        // Moving onto a row selects it, so the content follows as you browse the menu —
-        // the same feel as the TV app's Library.
-        .onChange(of: focused) { _, isFocused in
-            if isFocused { action() }
-        }
     }
 }

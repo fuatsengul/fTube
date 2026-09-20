@@ -23,6 +23,13 @@ struct HomeSection: CategoryItem {
     }
 }
 
+/// Ids currently being fetched. A plain reference type rather than `@State` of a `Set`, because
+/// marking a load as started or finished is bookkeeping — it shouldn't re-render Home (and with
+/// it the whole grid) twice for every category opened.
+private final class LoadingIDs {
+    var ids: Set<String> = []
+}
+
 struct HomeView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var library: Library
@@ -30,10 +37,22 @@ struct HomeView: View {
     @EnvironmentObject private var coordinator: PlaybackCoordinator
 
     @State private var sections: [HomeSection] = []
+    /// Built alongside `sections` rather than computed in `body`: rebuilding the menu groups on
+    /// every body pass gave them fresh identities, so the whole menu — focus bindings included —
+    /// was torn down and recreated each time focus moved.
+    @State private var menu: [CategorySection<HomeSection>] = []
     @State private var selectedID = ""
-    /// Videos per category, filled in as categories are opened.
+    /// Videos per category, filled in as categories are opened and kept across menu rebuilds.
     @State private var loaded: [String: [Video]] = [:]
-    @State private var loading: Set<String> = []
+    /// Categories whose content is still shown but is now out of date, to be refreshed quietly
+    /// underneath rather than replaced with a spinner.
+    @State private var stale: Set<String> = []
+    /// The card last focused in each category, so returning lands where you left off. A
+    /// reference type, so recording focus moves never re-renders Home.
+    @State private var gridFocus = GridFocusMemory()
+    @State private var loading = LoadingIDs()
+    /// What history looked like when the menu was last built, to spot a new watch.
+    @State private var lastHistorySignature = ""
 
     var body: some View {
         Group {
@@ -43,7 +62,7 @@ struct HomeView: View {
                 CategoryLayout(
                     title: "Home",
                     systemImage: "house.fill",
-                    sections: menuSections,
+                    sections: menu,
                     selection: selectionBinding
                 ) { section in
                     content(for: section)
@@ -78,8 +97,7 @@ struct HomeView: View {
                                          systemImage: "person.2.fill", group: .channels,
                                          kind: .channel(id: channel.id)))
             }
-            sections = built
-            ensureSelection()
+            apply(built)
             return
         }
 
@@ -109,17 +127,51 @@ struct HomeView: View {
                                      kind: .channel(id: channel.id)))
         }
 
-        sections = built
-        ensureSelection()
+        apply(built)
     }
 
-    private var menuSections: [CategorySection<HomeSection>] {
+    /// Installs a freshly built menu **without** throwing away what's already loaded.
+    ///
+    /// Home rebuilds whenever the library changes, which includes every time a video finishes —
+    /// so discarding the cache here meant coming back from playback re-fetched every category
+    /// and dropped you at the top of the first one.
+    private func apply(_ built: [HomeSection]) {
+        sections = built
+        menu = groups(of: built)
+
+        let historySignature = "\(library.history.first?.id ?? "none")|\(library.history.count)"
+        let historyChanged = historySignature != lastHistorySignature
+        lastHistorySignature = historySignature
+
+        var kept: [String: [Video]] = [:]
+        for section in built {
+            // Local lists are derived from the library, so recompute them in place: they stay
+            // correct without the grid ever blanking to a spinner.
+            if let local = localVideos(for: section.kind) {
+                kept[section.id] = local
+            } else if let existing = loaded[section.id] {
+                kept[section.id] = existing
+            }
+        }
+        loaded = kept
+        // Recommendations depend on history, but fetching them takes long enough that swapping
+        // in new ones underneath beats showing a spinner.
+        if historyChanged { stale.insert("recommended") }
+        // Forget positions in categories that no longer exist.
+        gridFocus.keep(only: Set(built.map(\.id)))
+
+        if !built.contains(where: { $0.id == selectedID }) {
+            selectedID = built.first?.id ?? ""
+        }
+    }
+
+    private func groups(of items: [HomeSection]) -> [CategorySection<HomeSection>] {
         var result: [CategorySection<HomeSection>] = []
-        let main = sections.filter { $0.group == .main }
-        if !main.isEmpty { result.append(CategorySection(items: main)) }
-        let because = sections.filter { $0.group == .because }
+        let main = items.filter { $0.group == .main }
+        if !main.isEmpty { result.append(CategorySection(id: "main", items: main)) }
+        let because = items.filter { $0.group == .because }
         if !because.isEmpty { result.append(CategorySection("Because You Watched", items: because)) }
-        let channels = sections.filter { $0.group == .channels }
+        let channels = items.filter { $0.group == .channels }
         if !channels.isEmpty { result.append(CategorySection("Channels", items: channels)) }
         return result
     }
@@ -135,40 +187,78 @@ struct HomeView: View {
 
     @ViewBuilder
     private func content(for section: HomeSection) -> some View {
-        if let videos = loaded[section.id] {
-            if videos.isEmpty {
-                StatusView(systemImage: section.systemImage, title: "Nothing here")
+        Group {
+            if let videos = loaded[section.id] {
+                if videos.isEmpty {
+                    StatusView(systemImage: section.systemImage, title: "Nothing here")
+                } else {
+                    VideoGrid(videos: videos, focusMemory: gridFocus, focusKey: section.id) {
+                        coordinator.play($0)
+                    }
+                }
             } else {
-                VideoGrid(videos: videos) { coordinator.play($0) }
+                StatusView(systemImage: section.systemImage, title: "Loading…", isLoading: true)
             }
-        } else {
-            StatusView(systemImage: section.systemImage, title: "Loading…", isLoading: true)
-                .task(id: section.id) { await loadIfNeeded(section) }
+        }
+        // A category gets its own grid, so switching never reuses another category's scroll
+        // offset — and so returning to one can restore where you were.
+        .id(section.id)
+        .task(id: section.id) {
+            await loadIfNeeded(section)
+            await prefetchNeighbours(of: section)
         }
     }
 
-    /// Fetches one category's videos, once.
-    private func loadIfNeeded(_ section: HomeSection) async {
-        guard loaded[section.id] == nil, !loading.contains(section.id) else { return }
-        loading.insert(section.id)
-        defer { loading.remove(section.id) }
+    /// Videos a category can produce from the local library alone.
+    private func localVideos(for kind: HomeSection.Kind) -> [Video]? {
+        switch kind {
+        case .continueWatching:
+            return filtered(library.continueWatching)
+        case .recentlyWatched:
+            return filtered(library.history.filter { library.resumePosition(for: $0.id) == nil })
+        default:
+            return nil
+        }
+    }
+
+    /// Fetches one category's videos, once — or again if it's gone stale. Existing content
+    /// stays on screen throughout, so a refresh never costs you your place.
+    private func loadIfNeeded(_ section: HomeSection, prefetching: Bool = false) async {
+        let id = section.id
+        let needsRefresh = stale.contains(id)
+        guard loaded[id] == nil || needsRefresh, !loading.ids.contains(id) else { return }
+        loading.ids.insert(id)
+        defer { loading.ids.remove(id) }
 
         let videos: [Video]
         switch section.kind {
-        case .continueWatching:
-            videos = filtered(library.continueWatching)
-        case .recentlyWatched:
-            videos = filtered(library.history.filter { library.resumePosition(for: $0.id) == nil })
+        case .continueWatching, .recentlyWatched:
+            videos = localVideos(for: section.kind) ?? []
         case .recommended:
             videos = await recommendations()
         case let .because(videoID):
             videos = await related(to: videoID)
-        case let .channel(id):
+        case let .channel(channelID):
             guard let api = settings.api else { return }
-            videos = filtered((try? await api.channelVideos(id: id)) ?? [])
+            videos = filtered((try? await api.channelVideos(id: channelID)) ?? [])
         }
         guard !Task.isCancelled else { return }
-        loaded[section.id] = videos
+        loaded[id] = videos
+        stale.remove(id)
+        // Warm the images so the grid paints complete rather than filling in tile by tile.
+        ThumbnailStore.shared.prefetch(videos.prefix(prefetching ? 8 : 16).compactMap(\.thumbnailURL))
+    }
+
+    /// Loads the categories either side of this one in the background, so stepping up or down
+    /// the menu shows a finished grid instead of a spinner.
+    private func prefetchNeighbours(of section: HomeSection) async {
+        guard let index = sections.firstIndex(where: { $0.id == section.id }) else { return }
+        let neighbours = [index - 1, index + 1]
+            .filter { sections.indices.contains($0) }
+            .map { sections[$0] }
+        for neighbour in neighbours where loaded[neighbour.id] == nil {
+            await loadIfNeeded(neighbour, prefetching: true)
+        }
     }
 
     /// Pools recommendations across recent watches, ranked by how many of them suggest each
@@ -219,17 +309,11 @@ struct HomeView: View {
 
     // MARK: - Plumbing
 
-    /// Rebuilds the menu (and drops cached content) when the profile or library changes.
+    /// Rebuilds the menu when the profile or library changes. Loaded content survives the
+    /// rebuild — see `apply(_:)`.
     private var reloadKey: String {
         let profileID = profiles.current?.id.uuidString ?? "none"
         return "\(settings.serverURLString)|\(profileID)|\(profiles.approvedChannels.count)|\(library.followed.count)|\(library.blockedChannels.count)|\(library.blockedVideoIDs.count)|\(library.history.first?.id ?? "none")|\(library.history.count)"
-    }
-
-    private func ensureSelection() {
-        loaded.removeAll()
-        if !sections.contains(where: { $0.id == selectedID }) {
-            selectedID = sections.first?.id ?? ""
-        }
     }
 
     @ViewBuilder

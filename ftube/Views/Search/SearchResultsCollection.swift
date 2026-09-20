@@ -96,10 +96,11 @@ final class VideoCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
         progress.isHidden = true
     }
 
-    func configure(with video: Video, watched fraction: Double?) {
+    func configure(with video: Video, watched fraction: Double?, showsViewCount: Bool = true) {
         self.video = video
         titleLabel.text = video.title
-        subtitleLabel.text = [video.author, video.viewCountText].compactMap { $0 }.joined(separator: " · ")
+        let subtitleParts = showsViewCount ? [video.author, video.viewCountText] : [video.author]
+        subtitleLabel.text = subtitleParts.compactMap { $0 }.joined(separator: " · ")
         durationLabel.text = video.durationText
         durationLabel.isHidden = video.durationText.isEmpty
 

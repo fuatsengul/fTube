@@ -69,6 +69,18 @@ struct TorrServerAPI {
         return components.url
     }
 
+    /// Live transfer stats for one torrent, polled while the player is on screen.
+    func stats(hash: String) async throws -> TorrentStats {
+        let dto: StatsDTO = try await post(["action": "get", "hash": hash])
+        return TorrentStats(
+            downloadBytesPerSecond: dto.download_speed ?? 0,
+            uploadBytesPerSecond: dto.upload_speed ?? 0,
+            seeders: dto.connected_seeders ?? 0,
+            peers: dto.active_peers ?? 0,
+            state: dto.stat_string ?? ""
+        )
+    }
+
     /// Drops a torrent from the server, freeing its cache.
     ///
     /// Worth doing on exit: the cache is capped, and leaving finished torrents resident evicts
@@ -78,6 +90,25 @@ struct TorrServerAPI {
     }
 
     // MARK: - Types
+
+    /// A snapshot of how a torrent is transferring right now.
+    struct TorrentStats: Equatable {
+        let downloadBytesPerSecond: Double
+        let uploadBytesPerSecond: Double
+        let seeders: Int
+        let peers: Int
+        let state: String
+
+        /// Mbit/s is the unit that matters here — it compares directly against a video's
+        /// bitrate, which is how you tell whether a stream can keep up.
+        static func rateText(_ bytesPerSecond: Double) -> String {
+            let mbit = bytesPerSecond * 8 / 1_000_000
+            return mbit >= 10 ? String(format: "%.0f Mbps", mbit) : String(format: "%.1f Mbps", mbit)
+        }
+
+        var downloadText: String { Self.rateText(downloadBytesPerSecond) }
+        var uploadText: String { Self.rateText(uploadBytesPerSecond) }
+    }
 
     struct Torrent {
         let hash: String
@@ -140,6 +171,14 @@ struct TorrServerAPI {
         let title: String?
         let name: String?
         let file_stats: [FileDTO]?
+    }
+
+    private struct StatsDTO: Decodable {
+        let download_speed: Double?
+        let upload_speed: Double?
+        let connected_seeders: Int?
+        let active_peers: Int?
+        let stat_string: String?
     }
 
     private struct FileDTO: Decodable {

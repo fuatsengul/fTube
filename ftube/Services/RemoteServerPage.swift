@@ -46,9 +46,9 @@ extension RemoteServer {
       <p class="hint">Paste a YouTube link and it plays on the Apple TV.</p>
 
       <form id="form">
-        <input id="url" type="url" inputmode="url" autocomplete="off"
+        <input id="url" type="text" inputmode="url" autocomplete="off"
                autocapitalize="off" spellcheck="false"
-               placeholder="https://youtube.com/watch?v=..." required>
+               placeholder="YouTube link or magnet:?xt=..." required>
         <button type="submit" id="go">Play on Apple TV</button>
       </form>
 

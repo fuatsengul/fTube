@@ -7,12 +7,12 @@ import SwiftUI
 struct TorrentsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var profiles: ProfileStore
+    @EnvironmentObject private var coordinator: PlaybackCoordinator
 
     @StateObject private var model = TorrentSearchModel()
     /// The torrent being opened or played, once a release is picked.
     @State private var opening: TorrentRelease?
     @State private var openError: String?
-    @State private var session: TorrentPlayback?
     /// Set when a release holds several episodes and the viewer has to choose.
     @State private var picker: TorrentPicker?
 
@@ -49,10 +49,6 @@ struct TorrentsView: View {
             }
         }
         .overlay { if opening != nil { openingOverlay } }
-        .fullScreenCover(item: $session) { playback in
-            TorrentPlayerView(playback: playback)
-                .ignoresSafeArea()
-        }
         .sheet(item: $picker) { picker in
             TorrentFilePicker(picker: picker) { file in
                 self.picker = nil
@@ -163,8 +159,10 @@ struct TorrentsView: View {
             openError = "Couldn't build a stream URL."
             return
         }
-        session = TorrentPlayback(hash: hash, url: url, title: title, fileName: file.name,
-                                  serverURL: settings.torrServerURL)
+        coordinator.playTorrent(TorrentPlayback(
+            hash: hash, url: url, title: title, fileName: file.name,
+            serverURL: settings.torrServerURL
+        ))
     }
 }
 

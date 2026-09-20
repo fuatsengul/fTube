@@ -7,6 +7,8 @@ final class PlaybackCoordinator: ObservableObject {
     @Published var session: PlaybackSession?
     /// Set to push a channel's video list over the current tab.
     @Published var channel: Channel?
+    /// Set to play a torrent stream over the current tab.
+    @Published var torrent: TorrentPlayback?
 
     func play(_ video: Video, startAt: Double? = nil) {
         session = PlaybackSession(video: video, startAt: startAt)
@@ -14,6 +16,10 @@ final class PlaybackCoordinator: ObservableObject {
 
     func openChannel(id: String, name: String) {
         channel = Channel(id: id, name: name)
+    }
+
+    func playTorrent(_ playback: TorrentPlayback) {
+        torrent = playback
     }
 }
 
@@ -106,6 +112,10 @@ struct RootTabView: View {
             DirectPlayerView(video: session.video, startOverride: session.startAt)
                 .ignoresSafeArea()
         }
+        .fullScreenCover(item: $coordinator.torrent) { playback in
+            TorrentPlayerView(playback: playback)
+                .ignoresSafeArea()
+        }
         .fullScreenCover(item: $coordinator.channel) { channel in
             ChannelVideosView(channel: channel)
                 .environmentObject(coordinator)
@@ -126,6 +136,7 @@ struct RootTabView: View {
         // otherwise sail straight past the approved-channel allowlist.
         .onChange(of: isChild) { _, _ in syncRemoteServer() }
         .onChange(of: settings.remoteEnabled) { _, _ in syncRemoteServer() }
+        .onChange(of: settings.torrServerURL) { _, _ in syncRemoteServer() }
         // tvOS closes our listening socket while the app is off screen, and it never comes back
         // on its own — so rebuild it every time we return to the foreground.
         .onChange(of: scenePhase) { _, phase in
@@ -146,25 +157,56 @@ struct RootTabView: View {
     /// The server runs only when it's switched on *and* an adult profile is active.
     private func syncRemoteServer() {
         remote.isAccepting = !isChild
+        remote.acceptsMagnets = !isChild && settings.torrentStreamingConfigured
         remote.setEnabled(settings.remoteEnabled && !isChild)
     }
 
-    /// Turns a pushed video id into real playback. The id alone is enough to start, but
-    /// fetching details first means the player, history and Now Playing get a proper title.
+    /// Turns a pushed link into real playback.
     private func playRemote(_ request: RemotePlayRequest) async {
-        let start = request.startSeconds.map(Double.init)
-        let placeholder = Video(id: request.videoID, title: "Loading…",
+        switch request.kind {
+        case let .youtube(videoID, startSeconds):
+            await playRemoteVideo(videoID, startSeconds: startSeconds)
+        case let .magnet(magnet):
+            await playRemoteMagnet(magnet)
+        }
+    }
+
+    /// The id alone is enough to start, but fetching details first means the player, history
+    /// and Now Playing get a proper title.
+    private func playRemoteVideo(_ videoID: String, startSeconds: Int?) async {
+        let start = startSeconds.map(Double.init)
+        let placeholder = Video(id: videoID, title: "Loading…",
                                 author: "", authorID: "", lengthSeconds: 0)
         guard let api = settings.api else {
             coordinator.play(placeholder, startAt: start)
             return
         }
         do {
-            let details = try await api.videoDetails(id: request.videoID)
+            let details = try await api.videoDetails(id: videoID)
             coordinator.play(details.video, startAt: start)
         } catch {
-            FTLog("remote: couldn't load \(request.videoID) — \(error.localizedDescription)")
+            FTLog("remote: couldn't load \(videoID) — \(error.localizedDescription)")
             coordinator.play(placeholder, startAt: start)   // let the player try anyway
+        }
+    }
+
+    /// Opens a pushed magnet and plays its main video file. Multi-file releases just take the
+    /// largest video — there's nobody at the TV to pick from a list when a link is pushed.
+    private func playRemoteMagnet(_ magnet: String) async {
+        guard let api = TorrServerAPI(urlString: settings.torrServerURL) else { return }
+        do {
+            let torrent = try await api.openTorrent(magnet: magnet)
+            guard let file = torrent.primaryVideo,
+                  let url = api.streamURL(hash: torrent.hash, file: file) else {
+                FTLog("remote: magnet had no playable video file")
+                return
+            }
+            coordinator.playTorrent(TorrentPlayback(
+                hash: torrent.hash, url: url, title: torrent.name,
+                fileName: file.name, serverURL: settings.torrServerURL
+            ))
+        } catch {
+            FTLog("remote: magnet failed — \(error.localizedDescription)")
         }
     }
 }

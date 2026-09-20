@@ -11,6 +11,14 @@ struct AsyncThumbnail: View {
     @State private var image: UIImage?
     @State private var isLoading = false
 
+    init(url: URL?) {
+        self.url = url
+        // Seed from the cache *synchronously*, so an image we already hold draws in the very
+        // first frame. Going through `.task` instead cost a frame of grey placeholder on every
+        // card each time a category was reopened, which read as the whole screen flickering.
+        _image = State(initialValue: url.flatMap { ThumbnailStore.shared.cached($0) })
+    }
+
     var body: some View {
         ZStack {
             placeholder
@@ -38,13 +46,13 @@ struct AsyncThumbnail: View {
         guard let url else { return }
         // Show a cached image immediately — no flash of placeholder when scrolling back.
         if let hit = ThumbnailStore.shared.cached(url) {
-            image = hit
+            if image !== hit { image = hit }
             return
         }
         isLoading = true
         let loaded = await ThumbnailStore.shared.image(for: url)
-        isLoading = false
         guard !Task.isCancelled else { return }
+        isLoading = false
         withAnimation(.easeOut(duration: 0.15)) { image = loaded }
     }
 
