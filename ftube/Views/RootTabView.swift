@@ -59,6 +59,7 @@ struct RootTabView: View {
     @EnvironmentObject private var profiles: ProfileStore
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @ObservedObject private var remote = RemoteServer.shared
+    @EnvironmentObject private var queue: TorrentQueue
     @Environment(\.scenePhase) private var scenePhase
 
     private var isChild: Bool { profiles.current?.isChild ?? false }
@@ -126,9 +127,12 @@ struct RootTabView: View {
         }
         // Only the screen-time pill stays pinned; the profile lives in the sidebar.
         .overlay(alignment: .topTrailing) {
-            ScreenTimePill()
-                .padding(.trailing, 60)
-                .padding(.top, 30)
+            VStack(alignment: .trailing, spacing: 16) {
+                ScreenTimePill()
+                TorrentQueueBanner()
+            }
+            .padding(.trailing, 60)
+            .padding(.top, 30)
         }
         .overlay(alignment: .bottom) {
             if let status = coordinator.remoteStatus {
@@ -233,27 +237,13 @@ struct RootTabView: View {
 
     /// Opens a pushed magnet and plays its main video file. Multi-file releases just take the
     /// largest video — there's nobody at the TV to pick from a list when a link is pushed.
+    /// Queues a pushed magnet rather than blocking on it. Finding peers and fetching
+    /// metadata can take most a minute, so it prepares behind the banner while you carry on.
     private func playRemoteMagnet(_ magnet: String) async {
         guard let api = TorrServerAPI(urlString: settings.torrServerURL) else {
             coordinator.showRemoteStatus("Torrent streaming isn't set up in Options.", isError: true)
             return
         }
-        coordinator.showRemoteStatus("Opening magnet — finding peers…")
-        defer { if coordinator.remoteStatus?.isError == false { coordinator.remoteStatus = nil } }
-        do {
-            let torrent = try await api.openTorrent(magnet: magnet)
-            guard let file = torrent.primaryVideo,
-                  let url = api.streamURL(hash: torrent.hash, file: file) else {
-                coordinator.showRemoteStatus("That torrent has no video file in it.", isError: true)
-                return
-            }
-            coordinator.playTorrent(TorrentPlayback(
-                hash: torrent.hash, url: url, title: torrent.name,
-                fileName: file.name, serverURL: settings.torrServerURL
-            ))
-        } catch {
-            FTLog("remote: magnet failed — \(error.localizedDescription)")
-            coordinator.showRemoteStatus(error.localizedDescription, isError: true)
-        }
+        queue.enqueue(magnet: magnet, api: api)
     }
 }

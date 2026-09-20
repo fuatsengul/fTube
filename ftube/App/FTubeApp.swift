@@ -7,6 +7,7 @@ struct FTubeApp: App {
     @StateObject private var library = Library()
     @StateObject private var screenTime = ScreenTime()
     @StateObject private var coordinator = PlaybackCoordinator()
+    @StateObject private var torrentQueue = TorrentQueue()
 
     var body: some Scene {
         WindowGroup {
@@ -16,6 +17,7 @@ struct FTubeApp: App {
                 .environmentObject(library)
                 .environmentObject(screenTime)
                 .environmentObject(coordinator)
+                .environmentObject(torrentQueue)
                 .preferredColorScheme(.dark)
         }
     }
