@@ -89,12 +89,14 @@ private struct TorrentQueueRow: View {
                 Text(item.title)
                     .font(.system(size: 24, weight: .bold))
                     .lineLimit(1)
+                    .layoutPriority(1)    // the name is what identifies it — never sacrifice it
 
                 Text(item.statusText)
                     .font(.system(size: 20).monospacedDigit())
                     .foregroundStyle(focused ? .black.opacity(0.55) : .white.opacity(0.55))
                     .lineLimit(1)
-                    .layoutPriority(-1)   // the title keeps its room; status truncates first
+                    .truncationMode(.tail)
+                    .layoutPriority(-1)
             }
             .foregroundStyle(focused ? .black : .white)
             .padding(.leading, 10)

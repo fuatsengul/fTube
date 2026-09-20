@@ -1,0 +1,45 @@
+import Foundation
+
+/// Turns a scene release name into something readable.
+///
+/// `Show.Name.S03E07.1080p.WEB-DL.x264-GROUP` is mostly technical metadata, which the UI already
+/// shows as separate badges. Cutting it at the first such token leaves the part a person
+/// actually reads, and makes it short enough to sit beside a status line.
+enum ReleaseName {
+    /// Tokens that mark the end of the human-readable part of a release name.
+    private static let technicalTokens: Set<String> = [
+        "1080p", "720p", "2160p", "480p", "360p", "4k", "uhd", "hd",
+        "bluray", "blu-ray", "brrip", "bdrip", "bdremux", "remux", "web", "webrip",
+        "web-dl", "webdl", "hdtv", "dvdrip", "dvdscr", "cam", "ts", "telesync",
+        "x264", "x265", "h264", "h265", "h", "hevc", "avc", "xvid", "divx", "av1",
+        "aac", "ac3", "eac3", "dts", "dd", "ddp", "ddp5", "dd5", "truehd", "atmos", "flac",
+        "10bit", "8bit", "hdr", "hdr10", "dv", "sdr", "proper", "repack", "extended",
+        "internal", "limited", "unrated", "multi", "dual", "dubbed", "subbed",
+    ]
+
+    static func display(_ raw: String, maxWords: Int = 9) -> String {
+        let spaced = raw
+            .replacingOccurrences(of: ".", with: " ")
+            .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "+", with: " ")
+
+        var kept: [String] = []
+        for word in spaced.split(separator: " ") {
+            let bare = word
+                .trimmingCharacters(in: CharacterSet(charactersIn: "[](){}-"))
+                .lowercased()
+            if bare.isEmpty { continue }
+            // Stop at the first technical token, or at a resolution-like "1080i" form.
+            if technicalTokens.contains(bare) || bare.range(of: "^\\d{3,4}[pi]$", options: .regularExpression) != nil {
+                break
+            }
+            kept.append(String(word))
+            if kept.count >= maxWords { break }
+        }
+
+        let cleaned = kept.joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: " -"))
+        // Never return nothing: some names are entirely tokens we'd have cut.
+        return cleaned.isEmpty ? raw : cleaned
+    }
+}

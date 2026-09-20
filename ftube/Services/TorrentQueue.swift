@@ -131,7 +131,7 @@ final class TorrentQueue: ObservableObject {
             update(id) {
                 $0.hash = torrent.hash
                 $0.file = file
-                $0.title = torrent.name
+                $0.title = ReleaseName.display(torrent.name)
                 $0.state = .buffering
             }
             startPolling(id, api: api, hash: torrent.hash)

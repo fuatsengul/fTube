@@ -160,7 +160,7 @@ struct TorrentsView: View {
             return
         }
         coordinator.playTorrent(TorrentPlayback(
-            hash: hash, url: url, title: title, fileName: file.name,
+            hash: hash, url: url, title: ReleaseName.display(title), fileName: file.name,
             serverURL: settings.torrServerURL
         ))
     }
