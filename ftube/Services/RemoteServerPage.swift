@@ -73,7 +73,9 @@ extension RemoteServer {
             });
             const result = await response.json();
             if (response.ok) {
-              status.textContent = 'Playing ' + result.videoId;
+              status.textContent = result.kind === 'magnet'
+                ? 'Sent to the TV — it may take a moment to find peers.'
+                : 'Playing ' + result.videoId;
               status.className = 'ok';
               input.value = '';
             } else {

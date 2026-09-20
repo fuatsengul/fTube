@@ -9,6 +9,28 @@ final class PlaybackCoordinator: ObservableObject {
     @Published var channel: Channel?
     /// Set to play a torrent stream over the current tab.
     @Published var torrent: TorrentPlayback?
+    /// Progress or failure of a link pushed from a phone.
+    ///
+    /// A magnet can take most a minute to find peers and fetch its metadata, and without this
+    /// the TV simply sat there showing nothing — indistinguishable from the push not arriving.
+    @Published var remoteStatus: RemoteStatus?
+
+    struct RemoteStatus: Identifiable, Equatable {
+        let id = UUID()
+        let message: String
+        var isError = false
+    }
+
+    func showRemoteStatus(_ message: String, isError: Bool = false) {
+        remoteStatus = RemoteStatus(message: message, isError: isError)
+        if isError {
+            // Errors linger long enough to read from the sofa, then clear themselves.
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if remoteStatus?.message == message { remoteStatus = nil }
+            }
+        }
+    }
 
     func play(_ video: Video, startAt: Double? = nil) {
         session = PlaybackSession(video: video, startAt: startAt)
@@ -108,6 +130,25 @@ struct RootTabView: View {
                 .padding(.trailing, 60)
                 .padding(.top, 30)
         }
+        .overlay(alignment: .bottom) {
+            if let status = coordinator.remoteStatus {
+                HStack(spacing: 16) {
+                    if status.isError {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    } else {
+                        ProgressView()
+                    }
+                    Text(status.message).font(.title3)
+                }
+                .padding(.horizontal, 36)
+                .padding(.vertical, 22)
+                .background(Capsule().fill(.black.opacity(0.85)))
+                .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 1))
+                .padding(.bottom, 80)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: coordinator.remoteStatus)
         .fullScreenCover(item: $coordinator.session) { session in
             DirectPlayerView(video: session.video, startOverride: session.startAt)
                 .ignoresSafeArea()
@@ -193,12 +234,17 @@ struct RootTabView: View {
     /// Opens a pushed magnet and plays its main video file. Multi-file releases just take the
     /// largest video — there's nobody at the TV to pick from a list when a link is pushed.
     private func playRemoteMagnet(_ magnet: String) async {
-        guard let api = TorrServerAPI(urlString: settings.torrServerURL) else { return }
+        guard let api = TorrServerAPI(urlString: settings.torrServerURL) else {
+            coordinator.showRemoteStatus("Torrent streaming isn't set up in Options.", isError: true)
+            return
+        }
+        coordinator.showRemoteStatus("Opening magnet — finding peers…")
+        defer { if coordinator.remoteStatus?.isError == false { coordinator.remoteStatus = nil } }
         do {
             let torrent = try await api.openTorrent(magnet: magnet)
             guard let file = torrent.primaryVideo,
                   let url = api.streamURL(hash: torrent.hash, file: file) else {
-                FTLog("remote: magnet had no playable video file")
+                coordinator.showRemoteStatus("That torrent has no video file in it.", isError: true)
                 return
             }
             coordinator.playTorrent(TorrentPlayback(
@@ -207,6 +253,7 @@ struct RootTabView: View {
             ))
         } catch {
             FTLog("remote: magnet failed — \(error.localizedDescription)")
+            coordinator.showRemoteStatus(error.localizedDescription, isError: true)
         }
     }
 }
