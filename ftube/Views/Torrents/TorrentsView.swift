@@ -161,7 +161,7 @@ struct TorrentsView: View {
         }
         coordinator.playTorrent(TorrentPlayback(
             hash: hash, url: url, title: ReleaseName.display(title), fileName: file.name,
-            serverURL: settings.torrServerURL
+            serverURL: settings.torrServerURL, fileSizeBytes: file.lengthBytes
         ))
     }
 }
@@ -182,6 +182,8 @@ struct TorrentPlayback: Identifiable {
     let title: String
     let fileName: String
     let serverURL: String
+    /// Needed to compute the OpenSubtitles hash for this exact file.
+    var fileSizeBytes: Int64 = 0
 }
 
 /// File chooser for season packs — sorted by name so episodes read in order.

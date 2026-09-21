@@ -69,7 +69,16 @@ private enum PField: Hashable {
     case surface, scrubber, scrubCapture, play, quality, audio, subtitles, option(String)
 }
 
-private enum Popup { case quality, audio, subtitles }
+private enum Popup { case quality, audio, subtitles, subtitleSearch }
+
+/// What a subtitle search needs to identify this file.
+struct SubtitleSearchContext {
+    /// Used to compute the OpenSubtitles hash, which matches this exact file.
+    var streamURL: URL?
+    var fileSize: Int64 = 0
+    /// Fallback when there's no hash, or the hash finds nothing.
+    var query: String = ""
+}
 
 /// Full-screen mpv player.
 ///
@@ -91,6 +100,9 @@ struct MPVPlayerScreen: View {
     var statusLine: String?
     /// Subtitle languages to prefer, most-wanted first (ISO 639-1).
     var preferredSubtitleLanguages: [String] = []
+    /// Set to enable searching OpenSubtitles from the subtitles popup.
+    var subtitleSearch: SubtitleSearchContext?
+    var openSubtitles: OpenSubtitlesAPI?
     /// Publish generic metadata to the system instead of the real title.
     ///
     /// Now Playing is device-level: every member of the Home sees it on their lock screen,
@@ -138,6 +150,14 @@ struct MPVPlayerScreen: View {
     @State private var currentEmbeddedSub: Int?
     /// Subtitle timing offset, in seconds. Release subs are often cut for a different version.
     @State private var subtitleDelay: Double = 0
+    @State private var subtitleResults: [SubtitleResult] = []
+    @State private var isSearchingSubtitles = false
+    @State private var subtitleSearchError: String?
+    @State private var downloadingSubtitleID: Int?
+    /// Editable search term. Starts from the file's name, because a release name often isn't
+    /// what the subtitle is filed under — especially for non-English titles.
+    @State private var subtitleQuery = ""
+    @State private var hasSearchedOnce = false
 
     // Tap-to-skip: a burst of taps on one side of the touch surface.
     @State private var tapSide = 0            // -1 back, +1 forward
@@ -164,6 +184,8 @@ struct MPVPlayerScreen: View {
          anonymousNowPlaying: Bool = false,
          statusLine: String? = nil,
          preferredSubtitleLanguages: [String] = [],
+         subtitleSearch: SubtitleSearchContext? = nil,
+         openSubtitles: OpenSubtitlesAPI? = nil,
          onPlaybackTick: ((Double) -> Bool)? = nil,
          onProgress: ((Double, Double) -> Void)? = nil,
          onExit: @escaping () -> Void) {
@@ -178,6 +200,8 @@ struct MPVPlayerScreen: View {
         self.anonymousNowPlaying = anonymousNowPlaying
         self.statusLine = statusLine
         self.preferredSubtitleLanguages = preferredSubtitleLanguages
+        self.subtitleSearch = subtitleSearch
+        self.openSubtitles = openSubtitles
         self.onPlaybackTick = onPlaybackTick
         self.onProgress = onProgress
         self.onExit = onExit
@@ -434,6 +458,42 @@ struct MPVPlayerScreen: View {
                                          id: track.id.absoluteString) { selectAudio(track) }
                             }
                         }
+                    case .subtitleSearch:
+                        // Editable: the release name frequently isn't the title it's filed
+                        // under, so being able to type the real one matters.
+                        HStack(spacing: 12) {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("Film or show name", text: $subtitleQuery)
+                                .autocorrectionDisabled()
+                                .onSubmit { Task { await searchSubtitles(useHash: false) } }
+                        }
+                        .padding(.vertical, 6)
+                        popupRow("Search for “\(subtitleQuery)”", selected: false, id: "go") {
+                            Task { await searchSubtitles(useHash: false) }
+                        }
+                        Divider().padding(.vertical, 4)
+
+                        if isSearchingSubtitles {
+                            HStack(spacing: 12) { ProgressView(); Text("Searching…") }
+                                .padding(.vertical, 10)
+                        } else if let subtitleSearchError {
+                            Text(subtitleSearchError)
+                                .font(.callout)
+                                .foregroundStyle(.orange)
+                                .padding(.vertical, 10)
+                        } else if subtitleResults.isEmpty {
+                            Text("Nothing found for this file.")
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 10)
+                        } else {
+                            ForEach(subtitleResults) { result in
+                                popupRow("\(result.languageName) — \(result.subtitle)",
+                                         selected: downloadingSubtitleID == result.id,
+                                         id: "os\(result.id)") {
+                                    Task { await useSubtitle(result) }
+                                }
+                            }
+                        }
                     case .subtitles:
                         popupRow("Off", selected: currentCaption == "off" && currentEmbeddedSub == nil,
                                  id: "off") { selectCaption(nil) }
@@ -444,6 +504,19 @@ struct MPVPlayerScreen: View {
                         }
                         ForEach(captions) { c in
                             popupRow(c.label, selected: c.id == currentCaption, id: c.id) { selectCaption(c) }
+                        }
+
+                        if openSubtitles != nil, subtitleSearch != nil {
+                            Divider().padding(.vertical, 6)
+                            popupRow("Search online…", selected: false, id: "search") {
+                                if subtitleQuery.isEmpty {
+                                    subtitleQuery = subtitleSearch?.query ?? ""
+                                }
+                                openPopup(.subtitleSearch)
+                                // The first look uses the file hash, which needs no typing and
+                                // is exact when it hits.
+                                if !hasSearchedOnce { Task { await searchSubtitles(useHash: true) } }
+                            }
                         }
 
                         if currentCaption != "off" || currentEmbeddedSub != nil {
@@ -724,6 +797,7 @@ struct MPVPlayerScreen: View {
         case .quality: return "Quality"
         case .audio: return "Audio Language"
         case .subtitles: return "Subtitles"
+        case .subtitleSearch: return "Search Subtitles"
         }
     }
 
@@ -737,6 +811,7 @@ struct MPVPlayerScreen: View {
                             ? "a\(embeddedAudio[0].id)"
                             : (audioTracks.first?.id.absoluteString ?? "off"))
         case .subtitles: focus = .option("off")
+        case .subtitleSearch: focus = .option(subtitleResults.first.map { "os\($0.id)" } ?? "off")
         }
     }
 
@@ -767,6 +842,53 @@ struct MPVPlayerScreen: View {
         withAnimation { popup = nil }
         focus = .audio
         poke()
+    }
+
+    /// Looks up subtitles for this file, preferring a hash match over the release name.
+    private func searchSubtitles(useHash: Bool) async {
+        guard let api = openSubtitles, let context = subtitleSearch else { return }
+        isSearchingSubtitles = true
+        hasSearchedOnce = true
+        subtitleSearchError = nil
+        subtitleResults = []
+        defer { isSearchingSubtitles = false }
+
+        var hash: String?
+        if useHash, let url = context.streamURL, context.fileSize > 0 {
+            hash = await MovieHash.compute(url: url, fileSize: context.fileSize)
+        }
+        let typed = subtitleQuery.trimmingCharacters(in: .whitespaces)
+        do {
+            var found = try await api.search(hash: hash, query: hash == nil ? typed : nil,
+                                             languages: preferredSubtitleLanguages)
+            // A hash that OpenSubtitles doesn't know returns nothing; fall back to the name.
+            if found.isEmpty, !typed.isEmpty {
+                found = try await api.search(hash: nil, query: typed,
+                                             languages: preferredSubtitleLanguages)
+            }
+            subtitleResults = Array(found.prefix(20))
+        } catch {
+            subtitleSearchError = error.localizedDescription
+        }
+    }
+
+    /// Downloads a chosen subtitle and hands the file to mpv.
+    private func useSubtitle(_ result: SubtitleResult) async {
+        guard let api = openSubtitles else { return }
+        downloadingSubtitleID = result.id
+        defer { downloadingSubtitleID = nil }
+        do {
+            let link = try await api.downloadURL(fileID: result.id)
+            // mpv can load it straight from the URL — no local copy needed.
+            currentEmbeddedSub = nil
+            currentCaption = "online-\(result.id)"
+            holder.controller?.addSubtitle(link)
+            withAnimation { popup = nil }
+            focus = .subtitles
+            poke()
+        } catch {
+            subtitleSearchError = error.localizedDescription
+        }
     }
 
     private var delayLabel: String {

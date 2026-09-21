@@ -36,7 +36,8 @@ struct TorrentQueueBanner: View {
                   let url = api.streamURL(hash: hash, file: file) else { return }
             coordinator.playTorrent(TorrentPlayback(
                 hash: hash, url: url, title: item.title,
-                fileName: file.name, serverURL: settings.torrServerURL
+                fileName: file.name, serverURL: settings.torrServerURL,
+                fileSizeBytes: file.lengthBytes
             ))
             queue.handOff(item.id)
         }

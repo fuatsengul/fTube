@@ -65,6 +65,12 @@ struct TorrentPlayerView: View {
             anonymousNowPlaying: true,
             statusLine: stats.line,
             preferredSubtitleLanguages: settings.subtitleLanguages,
+            subtitleSearch: SubtitleSearchContext(
+                streamURL: playback.url,
+                fileSize: playback.fileSizeBytes,
+                query: playback.title
+            ),
+            openSubtitles: OpenSubtitlesAPI(settings: settings),
             onProgress: { seconds, total in
                 library.saveResume(videoID: resumeKey, seconds: seconds, duration: total)
             },
