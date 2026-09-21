@@ -43,6 +43,7 @@ struct TorrentPlayerView: View {
     let playback: TorrentPlayback
 
     @EnvironmentObject private var library: Library
+    @EnvironmentObject private var settings: AppSettings
     @StateObject private var stats = TorrentStatsMonitor()
     @Environment(\.dismiss) private var dismiss
 
@@ -63,6 +64,7 @@ struct TorrentPlayerView: View {
             // Now Playing reaches every phone in the Home, so the release name stays local.
             anonymousNowPlaying: true,
             statusLine: stats.line,
+            preferredSubtitleLanguages: settings.subtitleLanguages,
             onProgress: { seconds, total in
                 library.saveResume(videoID: resumeKey, seconds: seconds, duration: total)
             },

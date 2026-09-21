@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Settings areas, listed in the view's own left-hand menu.
 enum OptionsSection: String, CaseIterable, CategoryItem {
-    case server, playback, torrents, sponsorBlock, remote, parental, hidden, about
+    case server, playback, torrents, subtitles, sponsorBlock, remote, parental, hidden, about
 
     var id: String { rawValue }
 
@@ -11,6 +11,7 @@ enum OptionsSection: String, CaseIterable, CategoryItem {
         case .server: return "Server"
         case .playback: return "Playback"
         case .torrents: return "Torrent Streaming"
+        case .subtitles: return "Subtitles"
         case .sponsorBlock: return "SponsorBlock"
         case .remote: return "Send from Phone"
         case .parental: return "Parental Controls"
@@ -24,6 +25,7 @@ enum OptionsSection: String, CaseIterable, CategoryItem {
         case .server: return "server.rack"
         case .playback: return "play.rectangle"
         case .torrents: return "arrow.down.circle"
+        case .subtitles: return "captions.bubble"
         case .sponsorBlock: return "forward.end.alt"
         case .remote: return "iphone"
         case .parental: return "lock.shield"
@@ -51,6 +53,7 @@ struct OptionsView: View {
             case .server: ServerSettingsView()
             case .playback: PlaybackSettingsView()
             case .torrents: TorrentSettingsView()
+            case .subtitles: SubtitleSettingsView()
             case .sponsorBlock: SponsorBlockSettingsView()
             case .remote: RemoteSettingsView()
             case .parental: ParentalControlsView()

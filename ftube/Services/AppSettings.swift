@@ -50,6 +50,33 @@ final class AppSettings: ObservableObject {
     @Published var prowlarrAPIKey: String {
         didSet { UserDefaults.standard.set(prowlarrAPIKey, forKey: Keys.prowlarrKey) }
     }
+    /// Subtitle languages to prefer, as ISO 639-1 codes, most-wanted first.
+    ///
+    /// Drives which embedded track is picked automatically and which languages a subtitle
+    /// search asks for.
+    @Published var subtitleLanguages: [String] {
+        didSet { UserDefaults.standard.set(subtitleLanguages, forKey: Keys.subtitleLanguages) }
+    }
+
+    /// OpenSubtitles needs a per-application key for every request; there's no anonymous access.
+    @Published var openSubtitlesAPIKey: String {
+        didSet { UserDefaults.standard.set(openSubtitlesAPIKey, forKey: Keys.osAPIKey) }
+    }
+    @Published var openSubtitlesUsername: String {
+        didSet { UserDefaults.standard.set(openSubtitlesUsername, forKey: Keys.osUsername) }
+    }
+    @Published var openSubtitlesPassword: String {
+        didSet { UserDefaults.standard.set(openSubtitlesPassword, forKey: Keys.osPassword) }
+    }
+
+    var subtitleSearchConfigured: Bool { !openSubtitlesAPIKey.isEmpty }
+
+    /// Languages offered in the picker, in the order most useful here.
+    static let subtitleLanguageChoices: [(code: String, name: String)] = [
+        ("tr", "Turkish"), ("en", "English"), ("de", "German"), ("fr", "French"),
+        ("es", "Spanish"), ("it", "Italian"), ("ar", "Arabic"), ("ru", "Russian"),
+    ]
+
     /// Hide releases this Apple TV can't decode in hardware.
     ///
     /// The A8 has no HEVC decode, so an x265 release either needs transcoding on the server or
@@ -68,6 +95,10 @@ final class AppSettings: ObservableObject {
         static let prowlarr = "ftube.prowlarrURL"
         static let prowlarrKey = "ftube.prowlarrAPIKey"
         static let hideUnplayable = "ftube.hideUnplayableReleases"
+        static let subtitleLanguages = "ftube.subtitleLanguages"
+        static let osAPIKey = "ftube.openSubtitlesAPIKey"
+        static let osUsername = "ftube.openSubtitlesUsername"
+        static let osPassword = "ftube.openSubtitlesPassword"
         static let sponsorBlock = "ftube.sponsorBlockEnabled"
         static let sponsorCategories = "ftube.sponsorCategories"
         static let remote = "ftube.remoteEnabled"
@@ -101,6 +132,10 @@ final class AppSettings: ObservableObject {
         prowlarrURL = defaults.string(forKey: Keys.prowlarr) ?? ""
         prowlarrAPIKey = defaults.string(forKey: Keys.prowlarrKey) ?? ""
         hideUnplayableReleases = defaults.object(forKey: Keys.hideUnplayable) as? Bool ?? true
+        subtitleLanguages = defaults.stringArray(forKey: Keys.subtitleLanguages) ?? ["tr", "en"]
+        openSubtitlesAPIKey = defaults.string(forKey: Keys.osAPIKey) ?? ""
+        openSubtitlesUsername = defaults.string(forKey: Keys.osUsername) ?? ""
+        openSubtitlesPassword = defaults.string(forKey: Keys.osPassword) ?? ""
         if let raw = defaults.array(forKey: Keys.sponsorCategories) as? [String] {
             sponsorCategories = Set(raw.compactMap(SponsorCategory.init(rawValue:)))
         } else {

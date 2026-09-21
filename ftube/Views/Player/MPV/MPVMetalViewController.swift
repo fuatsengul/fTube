@@ -189,6 +189,19 @@ final class MPVMetalViewController: UIViewController {
         if id != nil { mpv_set_property_string(mpv, "sub-visibility", "yes") }
     }
 
+    /// Subtitle timing offset in seconds. Positive shows them later.
+    ///
+    /// Release subtitles are frequently cut for a different version of the same film, so being
+    /// able to nudge them is the difference between usable and useless.
+    var subtitleDelay: Double {
+        get { getDouble("sub-delay") }
+        set {
+            guard mpv != nil else { return }
+            var value = newValue
+            mpv_set_property(mpv, "sub-delay", MPV_FORMAT_DOUBLE, &value)
+        }
+    }
+
     /// Adds and selects an external subtitle track.
     func addSubtitle(_ url: URL) {
         guard mpv != nil else { return }

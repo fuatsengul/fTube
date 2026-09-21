@@ -89,6 +89,8 @@ struct MPVPlayerScreen: View {
     var sponsorSegments: [SponsorSegment] = []
     /// An extra line under the title in the OSD — used for live torrent transfer rates.
     var statusLine: String?
+    /// Subtitle languages to prefer, most-wanted first (ISO 639-1).
+    var preferredSubtitleLanguages: [String] = []
     /// Publish generic metadata to the system instead of the real title.
     ///
     /// Now Playing is device-level: every member of the Home sees it on their lock screen,
@@ -134,6 +136,8 @@ struct MPVPlayerScreen: View {
     @State private var embeddedTracks: [MPVTrack] = []
     @State private var currentEmbeddedAudio: Int?
     @State private var currentEmbeddedSub: Int?
+    /// Subtitle timing offset, in seconds. Release subs are often cut for a different version.
+    @State private var subtitleDelay: Double = 0
 
     // Tap-to-skip: a burst of taps on one side of the touch surface.
     @State private var tapSide = 0            // -1 back, +1 forward
@@ -159,6 +163,7 @@ struct MPVPlayerScreen: View {
          sponsorSegments: [SponsorSegment] = [],
          anonymousNowPlaying: Bool = false,
          statusLine: String? = nil,
+         preferredSubtitleLanguages: [String] = [],
          onPlaybackTick: ((Double) -> Bool)? = nil,
          onProgress: ((Double, Double) -> Void)? = nil,
          onExit: @escaping () -> Void) {
@@ -172,6 +177,7 @@ struct MPVPlayerScreen: View {
         self.sponsorSegments = sponsorSegments
         self.anonymousNowPlaying = anonymousNowPlaying
         self.statusLine = statusLine
+        self.preferredSubtitleLanguages = preferredSubtitleLanguages
         self.onPlaybackTick = onPlaybackTick
         self.onProgress = onProgress
         self.onExit = onExit
@@ -438,6 +444,26 @@ struct MPVPlayerScreen: View {
                         }
                         ForEach(captions) { c in
                             popupRow(c.label, selected: c.id == currentCaption, id: c.id) { selectCaption(c) }
+                        }
+
+                        if currentCaption != "off" || currentEmbeddedSub != nil {
+                            Divider().padding(.vertical, 6)
+                            Text(delayLabel)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.6))
+                                .padding(.bottom, 2)
+                            // These deliberately leave the popup open: you nudge, watch, nudge.
+                            popupRow("Subtitles earlier (−0.5s)", selected: false, id: "delay-") {
+                                adjustSubtitleDelay(by: -0.5)
+                            }
+                            popupRow("Subtitles later (+0.5s)", selected: false, id: "delay+") {
+                                adjustSubtitleDelay(by: 0.5)
+                            }
+                            if subtitleDelay != 0 {
+                                popupRow("Reset timing", selected: false, id: "delay0") {
+                                    setSubtitleDelay(0)
+                                }
+                            }
                         }
                     }
                 }
@@ -743,6 +769,21 @@ struct MPVPlayerScreen: View {
         poke()
     }
 
+    private var delayLabel: String {
+        if subtitleDelay == 0 { return "Timing: in sync" }
+        return String(format: "Timing: %+.1fs", subtitleDelay)
+    }
+
+    private func adjustSubtitleDelay(by amount: Double) {
+        setSubtitleDelay(subtitleDelay + amount)
+    }
+
+    private func setSubtitleDelay(_ value: Double) {
+        subtitleDelay = (value * 10).rounded() / 10     // keep it to one decimal
+        holder.controller?.subtitleDelay = subtitleDelay
+        poke()      // keep the controls up while adjusting
+    }
+
     private func selectEmbeddedSub(_ track: MPVTrack) {
         currentEmbeddedSub = track.id
         currentCaption = "off"      // an embedded track and an external file are exclusive
@@ -777,10 +818,25 @@ struct MPVPlayerScreen: View {
         embeddedTracks = holder.controller?.tracks() ?? []
         currentEmbeddedAudio = embeddedAudio.first(where: \.isSelected)?.id
         currentEmbeddedSub = embeddedSubs.first(where: \.isSelected)?.id
+        autoSelectSubtitleLanguage()
         if !embeddedTracks.isEmpty {
             FTLog("mpv: \(embeddedAudio.count) audio, \(embeddedSubs.count) subtitle track(s) in file")
         }
         reapplySubtitleIfNeeded()
+    }
+
+    /// Turns on a subtitle track in a preferred language when the file carries one and nothing
+    /// is already selected — otherwise a release with Turkish subs starts with them off.
+    private func autoSelectSubtitleLanguage() {
+        guard currentEmbeddedSub == nil, currentCaption == "off", !embeddedSubs.isEmpty else { return }
+        for code in preferredSubtitleLanguages {
+            if let match = embeddedSubs.first(where: { $0.language?.lowercased().hasPrefix(code) == true }) {
+                currentEmbeddedSub = match.id
+                holder.controller?.selectSubtitleTrack(id: match.id)
+                FTLog("subs: auto-selected \(match.displayName)")
+                return
+            }
+        }
     }
 
     /// `loadfile` drops external subtitles, so re-attach the chosen one after a reload.
