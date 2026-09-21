@@ -225,7 +225,12 @@ struct MPVPlayerScreen: View {
     private var embeddedSubs: [MPVTrack] { embeddedTracks.filter(\.isSubtitle) }
     /// Show the Audio button when there's a real choice, from either source.
     private var hasAudioChoice: Bool { audioTracks.count > 1 || embeddedAudio.count > 1 }
-    private var hasSubtitleChoice: Bool { !captions.isEmpty || !embeddedSubs.isEmpty }
+    /// Search counts as a choice: a file with no subtitles at all is exactly when you want to
+    /// go looking for some, and gating the button on existing tracks hid the only way in.
+    private var canSearchSubtitles: Bool { openSubtitles != nil && subtitleSearch != nil }
+    private var hasSubtitleChoice: Bool {
+        !captions.isEmpty || !embeddedSubs.isEmpty || canSearchSubtitles
+    }
 
     var body: some View {
         ZStack {
@@ -361,7 +366,16 @@ struct MPVPlayerScreen: View {
                         textButton("Audio", .audio) { openPopup(.audio) }
                     }
                     if hasSubtitleChoice {
-                        textButton("Subtitles", .subtitles) { openPopup(.subtitles) }
+                        textButton("Subtitles", .subtitles) {
+                            if captions.isEmpty, embeddedSubs.isEmpty, canSearchSubtitles {
+                                // Nothing to list — skip the empty popup.
+                                if subtitleQuery.isEmpty { subtitleQuery = subtitleSearch?.query ?? "" }
+                                openPopup(.subtitleSearch)
+                                if !hasSearchedOnce { Task { await searchSubtitles(useHash: true) } }
+                            } else {
+                                openPopup(.subtitles)
+                            }
+                        }
                     }
                     Spacer()
                     Text(currentQuality).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.6))
@@ -506,7 +520,7 @@ struct MPVPlayerScreen: View {
                             popupRow(c.label, selected: c.id == currentCaption, id: c.id) { selectCaption(c) }
                         }
 
-                        if openSubtitles != nil, subtitleSearch != nil {
+                        if canSearchSubtitles {
                             Divider().padding(.vertical, 6)
                             popupRow("Search online…", selected: false, id: "search") {
                                 if subtitleQuery.isEmpty {
