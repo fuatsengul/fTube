@@ -118,6 +118,31 @@ struct OpenSubtitlesAPI {
         return url
     }
 
+    /// Downloads the subtitle to a local file and returns its path.
+    ///
+    /// Fetched here rather than handing mpv the URL: the download CDN rejects requests without
+    /// an acceptable User-Agent (verified — the wrong one gets a 403), and a local file also
+    /// sidesteps the link's short lifetime.
+    func downloadSubtitleFile(fileID: Int) async throws -> URL {
+        let link = try await downloadURL(fileID: fileID)
+
+        var request = URLRequest(url: link)
+        request.timeoutInterval = 60
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
+            throw OSError.message("Couldn't fetch the subtitle file (HTTP \(http.statusCode)).")
+        }
+        guard !data.isEmpty else { throw OSError.message("The subtitle file was empty.") }
+
+        // mpv picks its parser from the extension, so keep .srt.
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ftube-sub-\(fileID).srt")
+        try data.write(to: destination, options: .atomic)
+        return destination
+    }
+
     private func loginToken() async throws -> String {
         if let token = Self.token, let issued = Self.tokenIssued,
            Date().timeIntervalSince(issued) < 20 * 3600 {

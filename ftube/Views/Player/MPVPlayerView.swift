@@ -878,11 +878,10 @@ struct MPVPlayerScreen: View {
         downloadingSubtitleID = result.id
         defer { downloadingSubtitleID = nil }
         do {
-            let link = try await api.downloadURL(fileID: result.id)
-            // mpv can load it straight from the URL — no local copy needed.
+            let file = try await api.downloadSubtitleFile(fileID: result.id)
             currentEmbeddedSub = nil
             currentCaption = "online-\(result.id)"
-            holder.controller?.addSubtitle(link)
+            holder.controller?.addSubtitle(file)
             withAnimation { popup = nil }
             focus = .subtitles
             poke()
