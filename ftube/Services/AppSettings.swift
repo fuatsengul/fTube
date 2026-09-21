@@ -142,6 +142,8 @@ final class AppSettings: ObservableObject {
             sponsorCategories = Set(SponsorCategory.allCases.filter(\.skippedByDefault))
         }
 
+        importProvisionedSecrets()
+
         // One-time migration: default playback to DIRECT (proxy off). Routing streams through
         // the server proved unreliable/slow; direct YouTube CDN playback is faster on a home
         // network. Users can still turn the proxy back on in Options if their network needs it.
@@ -149,6 +151,35 @@ final class AppSettings: ObservableObject {
             proxyStreams = false
             defaults.set(false, forKey: Keys.proxy)
             defaults.set(true, forKey: Keys.migratedDirect)
+        }
+    }
+
+    /// Accepts credentials passed as launch arguments and stores them persistently.
+    ///
+    /// Typing an API key and password on a TV remote is miserable, and this repo is public —
+    /// so secrets are provisioned at install time rather than committed. The values live in the
+    /// launch command, never in source:
+    ///
+    ///     xcrun devicectl device process launch --device <id> com.futube.app \
+    ///         -provisionOpenSubtitlesKey <key> \
+    ///         -provisionOpenSubtitlesUser <user> \
+    ///         -provisionOpenSubtitlesPassword <password>
+    ///
+    /// UserDefaults exposes `-key value` arguments in the argument domain, which isn't
+    /// persisted, so each is copied into the app's own store on first sight.
+    private func importProvisionedSecrets() {
+        let defaults = UserDefaults.standard
+        let provisioned: [(argument: String, apply: (String) -> Void)] = [
+            ("provisionOpenSubtitlesKey", { self.openSubtitlesAPIKey = $0 }),
+            ("provisionOpenSubtitlesUser", { self.openSubtitlesUsername = $0 }),
+            ("provisionOpenSubtitlesPassword", { self.openSubtitlesPassword = $0 }),
+            ("provisionTorrServerURL", { self.torrServerURL = $0 }),
+            ("provisionProwlarrURL", { self.prowlarrURL = $0 }),
+            ("provisionProwlarrKey", { self.prowlarrAPIKey = $0 }),
+        ]
+        for entry in provisioned {
+            guard let value = defaults.string(forKey: entry.argument), !value.isEmpty else { continue }
+            entry.apply(value)   // the property's didSet writes it to the persistent store
         }
     }
 
