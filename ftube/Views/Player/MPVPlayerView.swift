@@ -16,6 +16,38 @@ struct MPVSource: Equatable {
     var startAt: Double = 0
 }
 
+/// An audio or subtitle track carried inside the media file itself.
+///
+/// Torrent releases routinely ship several audio languages and a handful of subtitle tracks in
+/// one MKV; these are what mpv finds there, as opposed to the separate streams Invidious hands
+/// out for YouTube.
+struct MPVTrack: Identifiable, Hashable {
+    let id: Int
+    /// "audio", "sub" or "video".
+    let type: String
+    let title: String?
+    let language: String?
+    let codec: String?
+    let isSelected: Bool
+
+    var isAudio: Bool { type == "audio" }
+    var isSubtitle: Bool { type == "sub" }
+
+    /// Something readable: a language name where there is one, falling back to the embedded
+    /// title, then to the track number.
+    var displayName: String {
+        var parts: [String] = []
+        if let language, !language.isEmpty {
+            let locale = Locale(identifier: "en")
+            parts.append(locale.localizedString(forLanguageCode: language)?.capitalized
+                         ?? language.uppercased())
+        }
+        if let title, !title.isEmpty, !parts.contains(title) { parts.append(title) }
+        if parts.isEmpty { parts.append("Track \(id)") }
+        return parts.joined(separator: " — ")
+    }
+}
+
 /// A selectable quality (a video-only stream paired with the shared audio track).
 struct PlayerQuality: Identifiable, Hashable {
     var id: String { label }
@@ -97,6 +129,11 @@ struct MPVPlayerScreen: View {
     @State private var lastSkippedSegmentID: String?
     @State private var sponsorToast: String?
     @State private var sponsorToastTask: Task<Void, Never>?
+    /// Audio/subtitle tracks mpv found inside the file. Torrent releases carry theirs here,
+    /// where YouTube hands out separate streams.
+    @State private var embeddedTracks: [MPVTrack] = []
+    @State private var currentEmbeddedAudio: Int?
+    @State private var currentEmbeddedSub: Int?
 
     // Tap-to-skip: a burst of taps on one side of the touch surface.
     @State private var tapSide = 0            // -1 back, +1 forward
@@ -153,6 +190,12 @@ struct MPVPlayerScreen: View {
     private var displayTime: Double { scrubMode ? scrubTime : currentTime }
     private var progress: Double { duration > 0 ? min(max(displayTime / duration, 0), 1) : 0 }
     private var scrubberHot: Bool { scrubMode || focus == .scrubber }
+
+    private var embeddedAudio: [MPVTrack] { embeddedTracks.filter(\.isAudio) }
+    private var embeddedSubs: [MPVTrack] { embeddedTracks.filter(\.isSubtitle) }
+    /// Show the Audio button when there's a real choice, from either source.
+    private var hasAudioChoice: Bool { audioTracks.count > 1 || embeddedAudio.count > 1 }
+    private var hasSubtitleChoice: Bool { !captions.isEmpty || !embeddedSubs.isEmpty }
 
     var body: some View {
         ZStack {
@@ -284,10 +327,12 @@ struct MPVPlayerScreen: View {
                     if !qualities.isEmpty {
                         textButton("Quality", .quality) { openPopup(.quality) }
                     }
-                    if audioTracks.count > 1 {
+                    if hasAudioChoice {
                         textButton("Audio", .audio) { openPopup(.audio) }
                     }
-                    textButton("Subtitles", .subtitles) { openPopup(.subtitles) }
+                    if hasSubtitleChoice {
+                        textButton("Subtitles", .subtitles) { openPopup(.subtitles) }
+                    }
                     Spacer()
                     Text(currentQuality).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.6))
                 }
@@ -368,13 +413,29 @@ struct MPVPlayerScreen: View {
                             popupRow(q.label, selected: q.label == currentQuality, id: q.id) { selectQuality(q) }
                         }
                     case .audio:
-                        ForEach(audioTracks) { track in
-                            popupRow(track.displayName,
-                                     selected: track.url == currentAudioURL,
-                                     id: track.id.absoluteString) { selectAudio(track) }
+                        // Embedded tracks when the file carries them, otherwise the separate
+                        // streams Invidious provides.
+                        if embeddedAudio.count > 1 {
+                            ForEach(embeddedAudio) { track in
+                                popupRow(track.displayName,
+                                         selected: track.id == currentEmbeddedAudio,
+                                         id: "a\(track.id)") { selectEmbeddedAudio(track) }
+                            }
+                        } else {
+                            ForEach(audioTracks) { track in
+                                popupRow(track.displayName,
+                                         selected: track.url == currentAudioURL,
+                                         id: track.id.absoluteString) { selectAudio(track) }
+                            }
                         }
                     case .subtitles:
-                        popupRow("Off", selected: currentCaption == "off", id: "off") { selectCaption(nil) }
+                        popupRow("Off", selected: currentCaption == "off" && currentEmbeddedSub == nil,
+                                 id: "off") { selectCaption(nil) }
+                        ForEach(embeddedSubs) { track in
+                            popupRow(track.displayName,
+                                     selected: track.id == currentEmbeddedSub,
+                                     id: "s\(track.id)") { selectEmbeddedSub(track) }
+                        }
                         ForEach(captions) { c in
                             popupRow(c.label, selected: c.id == currentCaption, id: c.id) { selectCaption(c) }
                         }
@@ -645,7 +706,10 @@ struct MPVPlayerScreen: View {
         withAnimation { popup = p }
         switch p {
         case .quality: focus = .option(qualities.first?.id ?? "off")
-        case .audio: focus = .option(audioTracks.first?.id.absoluteString ?? "off")
+        case .audio:
+            focus = .option(embeddedAudio.count > 1
+                            ? "a\(embeddedAudio[0].id)"
+                            : (audioTracks.first?.id.absoluteString ?? "off"))
         case .subtitles: focus = .option("off")
         }
     }
@@ -671,6 +735,23 @@ struct MPVPlayerScreen: View {
         poke()
     }
 
+    private func selectEmbeddedAudio(_ track: MPVTrack) {
+        currentEmbeddedAudio = track.id
+        holder.controller?.selectAudioTrack(id: track.id)
+        withAnimation { popup = nil }
+        focus = .audio
+        poke()
+    }
+
+    private func selectEmbeddedSub(_ track: MPVTrack) {
+        currentEmbeddedSub = track.id
+        currentCaption = "off"      // an embedded track and an external file are exclusive
+        holder.controller?.selectSubtitleTrack(id: track.id)
+        withAnimation { popup = nil }
+        focus = .subtitles
+        poke()
+    }
+
     private func selectAudio(_ track: AudioTrack) {
         currentAudioURL = track.url
         reloadStreams()
@@ -692,6 +773,13 @@ struct MPVPlayerScreen: View {
         NowPlaying.shared.begin(title: publishedTitle, channel: publishedChannel,
                                 duration: holder.controller?.duration ?? duration,
                                 artworkURL: publishedArtwork)
+        // Tracks only exist once the container is parsed.
+        embeddedTracks = holder.controller?.tracks() ?? []
+        currentEmbeddedAudio = embeddedAudio.first(where: \.isSelected)?.id
+        currentEmbeddedSub = embeddedSubs.first(where: \.isSelected)?.id
+        if !embeddedTracks.isEmpty {
+            FTLog("mpv: \(embeddedAudio.count) audio, \(embeddedSubs.count) subtitle track(s) in file")
+        }
         reapplySubtitleIfNeeded()
     }
 
@@ -708,6 +796,7 @@ struct MPVPlayerScreen: View {
             holder.controller?.addSubtitle(c.url)
         } else {
             currentCaption = "off"
+            currentEmbeddedSub = nil
             holder.controller?.disableSubtitles()
         }
         withAnimation { popup = nil }

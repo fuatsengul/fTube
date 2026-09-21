@@ -151,6 +151,44 @@ final class MPVMetalViewController: UIViewController {
         command("loadfile", args: [videoURL.absoluteString, "replace", "0", options.joined(separator: ",")])
     }
 
+    // MARK: - Embedded tracks
+
+    /// Audio and subtitle tracks carried inside the container.
+    ///
+    /// Read via indexed sub-properties (`track-list/N/...`) rather than the whole `track-list`
+    /// node, which would mean parsing mpv's node format by hand for no benefit.
+    func tracks() -> [MPVTrack] {
+        guard mpv != nil else { return [] }
+        let count = getInt("track-list/count")
+        guard count > 0 else { return [] }
+
+        return (0 ..< count).compactMap { index in
+            let prefix = "track-list/\(index)/"
+            guard let type = getString(prefix + "type") else { return nil }
+            return MPVTrack(
+                id: getInt(prefix + "id"),
+                type: type,
+                title: getString(prefix + "title"),
+                language: getString(prefix + "lang"),
+                codec: getString(prefix + "codec"),
+                isSelected: getFlag(prefix + "selected")
+            )
+        }
+    }
+
+    /// Switches the active audio track. `nil` picks mpv's default.
+    func selectAudioTrack(id: Int?) {
+        guard mpv != nil else { return }
+        mpv_set_property_string(mpv, "aid", id.map(String.init) ?? "auto")
+    }
+
+    /// Switches the active embedded subtitle track. `nil` turns subtitles off.
+    func selectSubtitleTrack(id: Int?) {
+        guard mpv != nil else { return }
+        mpv_set_property_string(mpv, "sid", id.map(String.init) ?? "no")
+        if id != nil { mpv_set_property_string(mpv, "sub-visibility", "yes") }
+    }
+
     /// Adds and selects an external subtitle track.
     func addSubtitle(_ url: URL) {
         guard mpv != nil else { return }
@@ -180,6 +218,20 @@ final class MPVMetalViewController: UIViewController {
     /// Seeks to an absolute position (seconds).
     func seek(to seconds: Double) {
         command("seek", args: [String(seconds), "absolute"])
+    }
+
+    private func getInt(_ name: String) -> Int {
+        guard mpv != nil else { return 0 }
+        var data = Int64()
+        guard mpv_get_property(mpv, name, MPV_FORMAT_INT64, &data) >= 0 else { return 0 }
+        return Int(data)
+    }
+
+    private func getString(_ name: String) -> String? {
+        guard mpv != nil, let raw = mpv_get_property_string(mpv, name) else { return nil }
+        defer { mpv_free(raw) }
+        let value = String(cString: raw)
+        return value.isEmpty ? nil : value
     }
 
     private func getDouble(_ name: String) -> Double {
