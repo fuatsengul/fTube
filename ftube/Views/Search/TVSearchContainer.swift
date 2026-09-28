@@ -5,6 +5,13 @@ import UIKit
 @MainActor
 final class SearchResultsModel: ObservableObject {
     @Published var videos: [Video] = []
+    /// Torrent releases for the same query, shown in their own section.
+    @Published var releases: [TorrentRelease] = []
+    @Published var recents: [String] = []
+    /// Set when a past search is re-run, so the field reflects it.
+    var pendingQuery: String?
+    /// Which sources the viewer has chosen to see.
+    var scope: SearchScope = .all
     @Published var isSearching = false
     @Published var message: String?
     @Published var query = ""
@@ -54,17 +61,31 @@ struct TVSearchContainer: UIViewControllerRepresentable {
     let emptyMessage: String
     /// Long-press menu for a result, from the shared VideoActionsProvider.
     let menuProvider: (Video) -> UIMenu?
+    let onSelectRelease: (TorrentRelease) -> Void
+    let onSelectRecent: (String) -> Void
+    let onRemoveRecent: (String) -> Void
+    let isPlayable: (TorrentRelease) -> Bool
+    /// Whether both sources are in play, which is the only time a scope switch means anything.
+    let showsScopeBar: Bool
+    let onScopeChange: (SearchScope) -> Void
+    /// Debug only: pre-fills the search bar so results can be inspected without the keyboard.
+    var initialQuery: String?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onQueryChanged: onQueryChanged)
     }
 
     func makeUIViewController(context: Context) -> UIViewController {
-        let results = SearchResultsCollectionViewController()
-        results.onSelect = onSelect
+        let results = CombinedResultsCollectionViewController()
+        results.onSelectVideo = onSelect
+        results.onSelectRelease = onSelectRelease
+        results.onSelectRecent = onSelectRecent
+        results.onRemoveRecent = onRemoveRecent
+        results.isPlayable = isPlayable
+        results.onScopeChange = onScopeChange
         results.onReachEnd = { [weak model] in model?.loadMore?() }
         results.watchedFractions = watchedFractions
-        results.menuProvider = menuProvider
+        results.videoMenu = menuProvider
 
         let searchController = UISearchController(searchResultsController: results)
         searchController.searchResultsUpdater = context.coordinator
@@ -77,6 +98,10 @@ struct TVSearchContainer: UIViewControllerRepresentable {
             searchController?.searchBar.resignFirstResponder()
         }
 
+        // Setting the text drives searchResultsUpdater exactly as typing would.
+        if let initialQuery, !initialQuery.isEmpty {
+            searchController.searchBar.text = initialQuery
+        }
         context.coordinator.results = results
 
         // The search container has to be the root of a navigation controller — that's the
@@ -95,13 +120,18 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         // Push data into the collection view directly. Nothing is rebuilt, so focus is
         // untouched — the collection view diffs and keeps its focused cell.
         context.coordinator.results?.watchedFractions = watchedFractions
-        context.coordinator.results?.menuProvider = menuProvider
-        context.coordinator.results?.update(videos: model.videos, status: emptyMessage)
+        context.coordinator.results?.videoMenu = menuProvider
+        context.coordinator.results?.isPlayable = isPlayable
+        context.coordinator.results?.update(recents: model.recents,
+                                            videos: model.videos,
+                                            releases: model.releases,
+                                            showsScopeBar: showsScopeBar,
+                                            status: emptyMessage)
     }
 
     @MainActor
     final class Coordinator: NSObject, UISearchResultsUpdating {
-        var results: SearchResultsCollectionViewController?
+        var results: CombinedResultsCollectionViewController?
         private let onQueryChanged: (String) -> Void
 
         init(onQueryChanged: @escaping (String) -> Void) {

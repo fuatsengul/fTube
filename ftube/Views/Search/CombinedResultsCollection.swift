@@ -1,0 +1,406 @@
+import UIKit
+
+/// Which source the results are showing.
+enum SearchScope: Int, CaseIterable {
+    case all, videos, torrents
+
+    var title: String {
+        switch self {
+        case .all: return "All"
+        case .videos: return "YouTube"
+        case .torrents: return "Torrents"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .all: return "square.grid.2x2"
+        case .videos: return "play.rectangle"
+        case .torrents: return "arrow.down.circle"
+        }
+    }
+}
+
+/// A scope chip.
+final class ScopeCell: UICollectionViewCell {
+    static let reuseID = "ScopeCell"
+
+    private let label = UILabel()
+    private let icon = UIImageView()
+    private var selectedScope = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        label.font = .systemFont(ofSize: 22, weight: .semibold)
+        icon.contentMode = .scaleAspectFit
+
+        let stack = UIStackView(arrangedSubviews: [icon, label])
+        stack.axis = .horizontal
+        stack.spacing = 10
+        stack.alignment = .center
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = .init(top: 10, left: 22, bottom: 10, right: 22)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 22),
+        ])
+        contentView.clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        contentView.layer.cornerRadius = contentView.bounds.height / 2
+    }
+
+    func configure(scope: SearchScope, isSelected: Bool) {
+        label.text = scope.title
+        icon.image = UIImage(systemName: scope.systemImage)
+        selectedScope = isSelected
+        applyStyle()
+    }
+
+    private func applyStyle() {
+        let focused = isFocused
+        contentView.backgroundColor = focused ? .white
+            : UIColor(white: 1, alpha: selectedScope ? 0.22 : 0.08)
+        let tint: UIColor = focused ? .black : (selectedScope ? .white : UIColor(white: 1, alpha: 0.55))
+        label.textColor = tint
+        icon.tintColor = tint
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        coordinator.addCoordinatedAnimations({
+            self.applyStyle()
+            self.transform = self.isFocused ? CGAffineTransform(scaleX: 1.06, y: 1.06) : .identity
+        }, completion: nil)
+    }
+}
+
+/// A past search term, offered when the field is empty.
+final class RecentSearchCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
+    static let reuseID = "RecentSearchCell"
+
+    /// Set by the controller; returns the menu for this term.
+    var menuProvider: ((String) -> UIMenu?)?
+    private var term: String?
+
+    private let label = UILabel()
+    private let icon = UIImageView(image: UIImage(systemName: "clock.arrow.circlepath"))
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        label.font = .systemFont(ofSize: 24, weight: .medium)
+        label.textColor = .white
+        icon.tintColor = UIColor(white: 1, alpha: 0.5)
+        icon.contentMode = .scaleAspectFit
+
+        let stack = UIStackView(arrangedSubviews: [icon, label])
+        stack.axis = .horizontal
+        stack.spacing = 14
+        stack.alignment = .center
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = .init(top: 12, left: 22, bottom: 12, right: 22)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 26),
+        ])
+        contentView.layer.cornerRadius = 14
+        contentView.backgroundColor = UIColor(white: 1, alpha: 0.06)
+        contentView.clipsToBounds = true
+        addInteraction(UIContextMenuInteraction(delegate: self))
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let term, let menu = menuProvider?(term) else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(term: String) {
+        self.term = term
+        label.text = term
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        coordinator.addCoordinatedAnimations({
+            let focused = self.isFocused
+            self.contentView.backgroundColor = focused ? .white : UIColor(white: 1, alpha: 0.06)
+            self.label.textColor = focused ? .black : .white
+            self.icon.tintColor = focused ? UIColor(white: 0, alpha: 0.5) : UIColor(white: 1, alpha: 0.5)
+            self.transform = focused ? CGAffineTransform(scaleX: 1.03, y: 1.03) : .identity
+        }, completion: nil)
+    }
+}
+
+/// A section heading.
+final class SectionHeaderView: UICollectionReusableView {
+    static let reuseID = "SectionHeader"
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        label.font = .systemFont(ofSize: 28, weight: .semibold)
+        label.textColor = UIColor(white: 1, alpha: 0.55)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func configure(title: String) { label.text = title }
+}
+
+/// Search results from both sources in one list.
+///
+/// One collection view with a per-section layout rather than two controllers: the results have
+/// genuinely different shapes — a video is a 16:9 card, a release is a row of text and badges —
+/// and forcing either into the other's form loses information. Compositional layout lets each
+/// section keep its own rules while the focus engine still sees a single, coherent list.
+final class CombinedResultsCollectionViewController: UICollectionViewController {
+    enum Kind: Int, CaseIterable { case scope, recents, videos, releases }
+
+    var onSelectVideo: ((Video) -> Void)?
+    var onSelectRelease: ((TorrentRelease) -> Void)?
+    var onSelectRecent: ((String) -> Void)?
+    var onRemoveRecent: ((String) -> Void)?
+    var onScopeChange: ((SearchScope) -> Void)?
+    /// Which sources are shown. Stacking both meant scrolling past every video to reach a
+    /// release, which is the wrong default when you came looking for one.
+    var scope: SearchScope = .all
+    var onResultsFocused: (() -> Void)?
+    var onReachEnd: (() -> Void)?
+    var videoMenu: ((Video) -> UIMenu?)?
+    var isPlayable: ((TorrentRelease) -> Bool) = { _ in true }
+    var watchedFractions: [String: Double] = [:]
+
+    private(set) var recents: [String] = []
+    private(set) var videos: [Video] = []
+    private(set) var releases: [TorrentRelease] = []
+    /// Only worth showing once there's something to filter, and only when both sources are
+    /// actually in play.
+    var showsScopeBar = false
+    private let statusLabel = UILabel()
+
+    private static let sideInset: CGFloat = 60
+    private static let targetCardWidth: CGFloat = 340
+
+    init() {
+        super.init(collectionViewLayout: Self.makeLayout())
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        collectionView.backgroundColor = .clear
+        collectionView.remembersLastFocusedIndexPath = true
+        collectionView.register(VideoCell.self, forCellWithReuseIdentifier: VideoCell.reuseID)
+        collectionView.register(ReleaseCell.self, forCellWithReuseIdentifier: ReleaseCell.reuseID)
+        collectionView.register(RecentSearchCell.self, forCellWithReuseIdentifier: RecentSearchCell.reuseID)
+        collectionView.register(ScopeCell.self, forCellWithReuseIdentifier: ScopeCell.reuseID)
+        collectionView.register(SectionHeaderView.self,
+                                forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
+                                withReuseIdentifier: SectionHeaderView.reuseID)
+
+        statusLabel.textAlignment = .center
+        statusLabel.numberOfLines = 0
+        statusLabel.textColor = UIColor(white: 1, alpha: 0.6)
+        statusLabel.font = .systemFont(ofSize: 30, weight: .medium)
+        collectionView.backgroundView = statusLabel
+    }
+
+    func update(recents: [String], videos: [Video], releases: [TorrentRelease],
+                showsScopeBar: Bool, status: String?) {
+        self.recents = recents
+        self.videos = videos
+        self.releases = releases
+        self.showsScopeBar = showsScopeBar
+        let empty = recents.isEmpty && videos.isEmpty && releases.isEmpty
+        statusLabel.text = empty ? status : nil
+        collectionView.reloadData()
+    }
+
+    // MARK: - Layout
+
+    private static func makeLayout() -> UICollectionViewCompositionalLayout {
+        UICollectionViewCompositionalLayout { index, environment in
+            guard let kind = Kind(rawValue: index) else { return nil }
+            switch kind {
+            case .scope:    return scopeSection()
+            case .recents:  return listSection(height: 74)
+            case .videos:   return gridSection(environment: environment)
+            case .releases: return listSection(height: 150)
+            }
+        }
+    }
+
+    private static func header() -> NSCollectionLayoutBoundarySupplementaryItem {
+        NSCollectionLayoutBoundarySupplementaryItem(
+            layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(56)),
+            elementKind: UICollectionView.elementKindSectionHeader,
+            alignment: .top
+        )
+    }
+
+    /// A left-aligned row of chips that scrolls with the content.
+    private static func scopeSection() -> NSCollectionLayoutSection {
+        let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .estimated(180),
+                                                            heightDimension: .absolute(56)))
+        // One subitem in an estimated-width group fits a single chip per line, which stacks
+        // them vertically. Passing one item per scope lays them out as a row.
+        let group = NSCollectionLayoutGroup.horizontal(
+            layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(56)),
+            subitems: Array(repeating: item, count: SearchScope.allCases.count))
+        group.interItemSpacing = .fixed(16)
+        let section = NSCollectionLayoutSection(group: group)
+        section.contentInsets = .init(top: 20, leading: sideInset, bottom: 24, trailing: sideInset)
+        return section      // deliberately no header
+    }
+
+    private static func listSection(height: CGFloat) -> NSCollectionLayoutSection {
+        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
+                                          heightDimension: .estimated(height))
+        let group = NSCollectionLayoutGroup.vertical(layoutSize: size,
+                                                     subitems: [NSCollectionLayoutItem(layoutSize: size)])
+        let section = NSCollectionLayoutSection(group: group)
+        section.interGroupSpacing = 16
+        section.contentInsets = .init(top: 8, leading: Self.sideInset, bottom: 50, trailing: Self.sideInset)
+        section.boundarySupplementaryItems = [header()]
+        return section
+    }
+
+    private static func gridSection(environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
+        let available = environment.container.effectiveContentSize.width - sideInset * 2
+        let columns = max(3, Int(available / targetCardWidth))
+        let spacing: CGFloat = 40
+        let width = (available - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+        let height = width * 9 / 16 + 100
+
+        let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .absolute(width),
+                                                            heightDimension: .absolute(height)))
+        let group = NSCollectionLayoutGroup.horizontal(
+            layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(height)),
+            subitems: Array(repeating: item, count: columns)
+        )
+        group.interItemSpacing = .fixed(spacing)
+
+        let section = NSCollectionLayoutSection(group: group)
+        section.interGroupSpacing = 34
+        section.contentInsets = .init(top: 8, leading: Self.sideInset, bottom: 50, trailing: Self.sideInset)
+        section.boundarySupplementaryItems = [header()]
+        return section
+    }
+
+    // MARK: - Data
+
+    override func numberOfSections(in collectionView: UICollectionView) -> Int { Kind.allCases.count }
+
+    override func collectionView(_ collectionView: UICollectionView,
+                                 numberOfItemsInSection section: Int) -> Int {
+        switch Kind(rawValue: section) {
+        case .scope:    return showsScopeBar ? SearchScope.allCases.count : 0
+        case .recents:  return recents.count
+        case .videos:   return scope == .torrents ? 0 : videos.count
+        case .releases: return scope == .videos ? 0 : releases.count
+        case .none:     return 0
+        }
+    }
+
+    override func collectionView(_ collectionView: UICollectionView,
+                                 viewForSupplementaryElementOfKind kind: String,
+                                 at indexPath: IndexPath) -> UICollectionReusableView {
+        let view = collectionView.dequeueReusableSupplementaryView(
+            ofKind: kind, withReuseIdentifier: SectionHeaderView.reuseID, for: indexPath)
+        let titles: [Kind: String] = [.scope: "", .recents: "Recent Searches",
+                                      .videos: "Videos", .releases: "Torrents"]
+        if let header = view as? SectionHeaderView, let section = Kind(rawValue: indexPath.section) {
+            // Hide the heading when its section is empty, rather than leaving a floating label.
+            let count = self.collectionView(collectionView, numberOfItemsInSection: indexPath.section)
+            header.configure(title: count == 0 ? "" : (titles[section] ?? ""))
+        }
+        return view
+    }
+
+    override func collectionView(_ collectionView: UICollectionView,
+                                 cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        switch Kind(rawValue: indexPath.section) {
+        case .scope:
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: ScopeCell.reuseID, for: indexPath)
+            if let scopeValue = SearchScope(rawValue: indexPath.item) {
+                (cell as? ScopeCell)?.configure(scope: scopeValue, isSelected: scopeValue == scope)
+            }
+            return cell
+
+        case .recents:
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: RecentSearchCell.reuseID, for: indexPath)
+            (cell as? RecentSearchCell)?.configure(term: recents[indexPath.item])
+            // Long-press removes a past search — the same "leave no trace" handling that
+            // watch history gets.
+            (cell as? RecentSearchCell)?.menuProvider = { [weak self] term in
+                UIMenu(children: [
+                    UIAction(title: "Remove", image: UIImage(systemName: "trash"),
+                             attributes: .destructive) { _ in self?.onRemoveRecent?(term) },
+                ])
+            }
+            return cell
+
+        case .videos:
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: VideoCell.reuseID, for: indexPath)
+            let video = videos[indexPath.item]
+            (cell as? VideoCell)?.configure(with: video, watched: watchedFractions[video.id])
+            (cell as? VideoCell)?.menuProvider = videoMenu
+            if indexPath.item >= videos.count - 4 { onReachEnd?() }
+            return cell
+
+        case .releases:
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: ReleaseCell.reuseID, for: indexPath)
+            let release = releases[indexPath.item]
+            (cell as? ReleaseCell)?.configure(with: release, playable: isPlayable(release))
+            return cell
+
+        case .none:
+            return UICollectionViewCell()
+        }
+    }
+
+    override func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        switch Kind(rawValue: indexPath.section) {
+        case .scope:
+            guard let picked = SearchScope(rawValue: indexPath.item) else { return }
+            scope = picked
+            onScopeChange?(picked)
+            collectionView.reloadData()
+        case .recents:  onSelectRecent?(recents[indexPath.item])
+        case .videos:   onSelectVideo?(videos[indexPath.item])
+        case .releases: onSelectRelease?(releases[indexPath.item])
+        case .none:     break
+        }
+    }
+
+    override func collectionView(_ collectionView: UICollectionView,
+                                 didUpdateFocusIn context: UICollectionViewFocusUpdateContext,
+                                 with coordinator: UIFocusAnimationCoordinator) {
+        if context.nextFocusedIndexPath != nil { onResultsFocused?() }
+    }
+}

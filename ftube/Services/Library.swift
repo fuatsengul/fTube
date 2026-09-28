@@ -20,6 +20,11 @@ final class Library: ObservableObject {
     @Published private(set) var blockedVideoIDs: Set<String> = []
     /// When each video was last watched, so History can be filtered by period.
     @Published private(set) var watchedDates: [String: Date] = [:]
+    /// Past search terms, most recent first.
+    ///
+    /// Kept per profile and individually erasable: a search term says as much about what you
+    /// watch as the watch itself does.
+    @Published private(set) var searchHistory: [String] = []
     /// Playback position per video id, for "continue where you left off".
     @Published private(set) var resumePositions: [String: Double] = [:]
 
@@ -38,6 +43,7 @@ final class Library: ObservableObject {
     private static func blockedChannelsKey(_ id: UUID) -> String { "ftube.blockedChannels.\(id.uuidString)" }
     private static func blockedVideosKey(_ id: UUID) -> String { "ftube.blockedVideos.\(id.uuidString)" }
     private static func watchedDatesKey(_ id: UUID) -> String { "ftube.watchedDates.\(id.uuidString)" }
+    private static func searchHistoryKey(_ id: UUID) -> String { "ftube.searchHistory.\(id.uuidString)" }
 
     private var historyKey: String? { profileID.map(Self.historyKey) }
     private var savedKey: String? { profileID.map(Self.savedKey) }
@@ -58,6 +64,7 @@ final class Library: ObservableObject {
             blockedChannels = []
             blockedVideoIDs = []
             watchedDates = [:]
+            searchHistory = []
             return
         }
         history = load(Self.historyKey(id))
@@ -68,6 +75,7 @@ final class Library: ObservableObject {
         blockedVideoIDs = Set(defaults.stringArray(forKey: Self.blockedVideosKey(id)) ?? [])
         let stamps = defaults.dictionary(forKey: Self.watchedDatesKey(id)) as? [String: Double] ?? [:]
         watchedDates = stamps.mapValues { Date(timeIntervalSince1970: $0) }
+        searchHistory = defaults.stringArray(forKey: Self.searchHistoryKey(id)) ?? []
     }
 
     // MARK: - Resume ("continue where you left off")
@@ -264,6 +272,34 @@ final class Library: ObservableObject {
         }
     }
 
+    // MARK: - Search history
+
+    private let maxSearchHistory = 20
+
+    func recordSearch(_ term: String) {
+        let trimmed = term.trimmingCharacters(in: .whitespaces)
+        guard let profileID, trimmed.count >= 2 else { return }
+        // Case-insensitive de-dupe, so repeating a search promotes it rather than listing twice.
+        searchHistory.removeAll { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+        searchHistory.insert(trimmed, at: 0)
+        if searchHistory.count > maxSearchHistory {
+            searchHistory = Array(searchHistory.prefix(maxSearchHistory))
+        }
+        defaults.set(searchHistory, forKey: Self.searchHistoryKey(profileID))
+    }
+
+    func removeSearch(_ term: String) {
+        guard let profileID else { return }
+        searchHistory.removeAll { $0 == term }
+        defaults.set(searchHistory, forKey: Self.searchHistoryKey(profileID))
+    }
+
+    func clearSearchHistory() {
+        guard let profileID else { return }
+        searchHistory = []
+        defaults.set(searchHistory, forKey: Self.searchHistoryKey(profileID))
+    }
+
     /// Attaches artwork to a library item once it has been looked up.
     func setArtwork(_ url: URL, for itemID: String) {
         var changed = false
@@ -316,6 +352,7 @@ final class Library: ObservableObject {
         UserDefaults.standard.removeObject(forKey: blockedChannelsKey(profileID))
         UserDefaults.standard.removeObject(forKey: blockedVideosKey(profileID))
         UserDefaults.standard.removeObject(forKey: watchedDatesKey(profileID))
+        UserDefaults.standard.removeObject(forKey: searchHistoryKey(profileID))
     }
 
     private func loadChannels(_ key: String) -> [Channel] {

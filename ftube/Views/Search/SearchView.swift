@@ -1,22 +1,41 @@
 import SwiftUI
 
+/// One search across both sources.
+///
+/// YouTube and torrent results keep separate sections rather than being merged into one list:
+/// they answer the same question in different forms, and a release row carries information
+/// (seeders, codec, size) that has no equivalent on a video card.
 struct SearchView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var profiles: ProfileStore
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @EnvironmentObject private var queue: TorrentQueue
 
-    // Safe to observe now: results live in a UIKit collection view, so an update pushes data
-    // into it rather than rebuilding a hosted SwiftUI view (which used to reset focus).
+    // Safe to observe: results live in a UIKit collection view, so an update pushes data into
+    // it rather than rebuilding a hosted SwiftUI view (which used to reset focus).
     @StateObject private var model = SearchResultsModel()
 
-    /// On a kids profile, results are restricted to the channels a parent approved.
+    /// On a kids profile, results are restricted to the channels a parent approved — and
+    /// torrents are excluded outright, since there's no allowlist equivalent for them.
     private var isChild: Bool { profiles.current?.isChild ?? false }
+
+    /// Debug: `-searchquery <text>` pre-fills the field, since the on-screen keyboard can't be
+    /// driven from a script.
+    private static var debugQuery: String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-searchquery"), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }
+    private var searchesTorrents: Bool {
+        !isChild && settings.torrentStreamingConfigured
+            && ProwlarrAPI(urlString: settings.prowlarrURL, apiKey: settings.prowlarrAPIKey) != nil
+    }
 
     var body: some View {
         TVSearchContainer(
             model: model,
-            placeholder: "Search videos",
+            placeholder: searchesTorrents ? "Search videos and torrents" : "Search videos",
             onQueryChanged: scheduleSearch,
             onSelect: { coordinator.play($0) },
             watchedFractions: watchedFractions,
@@ -24,12 +43,22 @@ struct SearchView: View {
             menuProvider: { video in
                 VideoActionsProvider(library: library, profiles: profiles, coordinator: coordinator)
                     .menu(for: video)
-            }
+            },
+            onSelectRelease: enqueue,
+            onSelectRecent: { term in
+                model.pendingQuery = term
+                Task { await runSearch(term) }
+            },
+            onRemoveRecent: { library.removeSearch($0) },
+            isPlayable: { !settings.hideUnplayableReleases || $0.codec.playsDirectly },
+            showsScopeBar: searchesTorrents && !(model.videos.isEmpty && model.releases.isEmpty),
+            onScopeChange: { model.scope = $0 },
+            initialQuery: Self.debugQuery
         )
         .ignoresSafeArea()
+        .onAppear { model.recents = library.searchHistory }
     }
 
-    /// Progress bars on the cards come from this profile's resume positions.
     private var watchedFractions: [String: Double] {
         var result: [String: Double] = [:]
         for video in model.videos {
@@ -60,41 +89,60 @@ struct SearchView: View {
         model.query = trimmed
         guard !trimmed.isEmpty else {
             model.videos = []
+            model.releases = []
             model.message = nil
             model.isSearching = false
+            model.recents = library.searchHistory
             return
         }
         model.searchTask = Task {
-            // Let typing settle before hitting the server.
+            // Let typing settle before hitting either server.
             try? await Task.sleep(nanoseconds: 600_000_000)
             if Task.isCancelled { return }
             await runSearch(trimmed)
         }
     }
 
+    /// Queries both sources at once. A slow indexer shouldn't hold up YouTube results, so each
+    /// section fills in as it arrives rather than waiting for the other.
     private func runSearch(_ text: String) async {
+        let token = model.beginSearch()
+        defer { model.finishSearch(token) }
+
+        model.recents = library.searchHistory
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await searchVideos(text, token: token) }
+            if searchesTorrents {
+                group.addTask { await searchReleases(text, token: token) }
+            } else {
+                await MainActor.run { model.releases = [] }
+            }
+        }
+
+        // Only remembered once something came back, so a half-typed word isn't kept.
+        if !model.videos.isEmpty || !model.releases.isEmpty {
+            library.recordSearch(text)
+            model.recents = library.searchHistory
+        }
+    }
+
+    @MainActor
+    private func searchVideos(_ text: String, token: Int) async {
         guard let api = settings.api else {
             model.message = "Set an Invidious server in Options."
             return
         }
-        // Tokenised so a search that's been superseded can't clear the spinner out from under
-        // the one that replaced it.
-        let token = model.beginSearch()
-        defer { model.finishSearch(token) }
         do {
             let found: [Video]
             if isChild {
-                // Kids: only ever search inside the approved channels.
                 found = try await api.search(text, withinChannels: profiles.approvedChannels.map(\.id))
             } else {
                 found = try await api.search(text)
             }
             guard !Task.isCancelled, token == model.searchGeneration else { return }
-            // Invidious repeats videos across pages; duplicate ids upset both SwiftUI and the
-            // collection view's focus handling.
             model.videos = library.removingBlocked(found.deduplicatedByID())
             model.page = 1
-            // Kids' search fans out across approved channels, which has no paging.
             model.canLoadMore = !isChild && !found.isEmpty
             model.loadMore = { loadMoreResults(text) }
         } catch {
@@ -103,7 +151,32 @@ struct SearchView: View {
         }
     }
 
-    /// Pages in the next set of results as the grid nears its end.
+    @MainActor
+    private func searchReleases(_ text: String, token: Int) async {
+        guard let api = ProwlarrAPI(urlString: settings.prowlarrURL, apiKey: settings.prowlarrAPIKey) else { return }
+        do {
+            var found = try await api.search(text)
+            if settings.hideUnplayableReleases {
+                found = found.filter { $0.codec.playsDirectly && !$0.quality.exceedsDisplay }
+            }
+            guard !Task.isCancelled, token == model.searchGeneration else { return }
+            model.releases = Array(found.prefix(20))
+        } catch {
+            // A failing indexer shouldn't wipe out the video results beside it.
+            guard !Task.isCancelled, !error.isCancellation else { return }
+            model.releases = []
+        }
+    }
+
+    /// Chosen releases go through the queue, so finding peers and buffering happens behind the
+    /// banner instead of holding the screen.
+    private func enqueue(_ release: TorrentRelease) {
+        guard let api = TorrServerAPI(urlString: settings.torrServerURL) else { return }
+        queue.enqueue(magnet: release.magnet, api: api,
+                      title: ReleaseName.display(release.title))
+        coordinator.showRemoteStatus("Added “\(ReleaseName.display(release.title))” — preparing…")
+    }
+
     private func loadMoreResults(_ text: String) {
         guard model.canLoadMore, !model.isLoadingMore, let api = settings.api else { return }
         model.isLoadingMore = true
@@ -114,7 +187,6 @@ struct SearchView: View {
                 let more = try await api.search(text, page: nextPage)
                 guard !Task.isCancelled, text == model.query else { return }
                 let combined = library.removingBlocked((model.videos + more).deduplicatedByID())
-                // If nothing new came back we've reached the end of the results.
                 model.canLoadMore = combined.count > model.videos.count
                 model.videos = combined
                 model.page = nextPage
