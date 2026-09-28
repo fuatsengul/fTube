@@ -101,6 +101,13 @@ struct DirectPlayerView: View {
             phase = .failed("Set an Invidious server in Options.")
             return
         }
+        // A torrent item must never reach this player: its id would go to Invidious, telling
+        // the YouTube side what's being watched. The coordinator routes them elsewhere, and
+        // this makes that guarantee explicit rather than implied.
+        guard !video.isTorrent else {
+            phase = .failed("This item plays through the torrent player.")
+            return
+        }
         do {
             let (detailedVideo, streams, captions, audioTracks) = try await api.videoDetails(id: video.id)
             let qualities = Self.qualityOptions(streams)
