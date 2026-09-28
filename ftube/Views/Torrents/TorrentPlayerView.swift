@@ -71,6 +71,11 @@ struct TorrentPlayerView: View {
                 query: playback.title
             ),
             openSubtitles: OpenSubtitlesAPI(settings: settings),
+            onSubtitleChosen: { fileID, language in
+                library.rememberSubtitle(fileID: fileID, language: language,
+                                         for: Video.forTorrent(playback.libraryRef,
+                                                               title: playback.title))
+            },
             onProgress: { seconds, total in
                 library.saveResume(videoID: resumeKey, seconds: seconds, duration: total)
             },
@@ -83,6 +88,8 @@ struct TorrentPlayerView: View {
             if let api = TorrServerAPI(urlString: playback.serverURL) {
                 stats.start(api: api, hash: playback.hash)
             }
+            // Torrent watches join the same history as YouTube ones.
+            library.recordWatch(Video.forTorrent(playback.libraryRef, title: playback.title))
         }
         .onDisappear { stats.stop() }
     }

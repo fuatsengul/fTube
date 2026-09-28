@@ -21,9 +21,28 @@ struct ProwlarrAPI {
         return items.filter { $0.enable ?? true }.map(\.name)
     }
 
-    /// Searches every configured indexer. `categories` follows the Newznab scheme
-    /// (2000 = movies, 5000 = TV); empty means everything.
-    func search(_ query: String, categories: [Int] = [], limit: Int = 100) async throws -> [TorrentRelease] {
+    /// Newznab's category scheme, which both configured indexers advertise.
+    enum Category {
+        static let movies = 2000
+        static let tv = 5000
+        static let adult = 6000
+
+        /// What a video search asks for.
+        static let video = [movies, tv]
+
+        /// Categories are returned as 4- and 6-digit ids, where 2040 and 100207 both sit under
+        /// Movies. Only the top-level band is meaningful for filtering.
+        static func band(_ id: Int) -> Int { (id / 1000) * 1000 }
+    }
+
+    /// Searches every configured indexer for video, excluding adult categories.
+    ///
+    /// Asked for by category rather than filtered after the fact, so unwanted results don't
+    /// take up the result budget — then checked again on the way back, because indexers are
+    /// inconsistent about honouring the request.
+    func search(_ query: String,
+                categories: [Int] = Category.video,
+                limit: Int = 100) async throws -> [TorrentRelease] {
         var items = [URLQueryItem(name: "query", value: query),
                      URLQueryItem(name: "type", value: "search"),
                      URLQueryItem(name: "limit", value: String(limit))]
@@ -31,9 +50,17 @@ struct ProwlarrAPI {
             items.append(URLQueryItem(name: "categories", value: String(category)))
         }
         let results: [ReleaseDTO] = try await get("/api/v1/search", query: items)
+        let wanted = Set(categories)
         return results.compactMap { $0.toRelease() }
             // Torrents only — a Usenet result has nothing we can stream.
             .filter { !$0.magnet.isEmpty }
+            .filter { release in
+                let bands = Set(release.categoryIDs.map(Category.band))
+                // Drop adult outright; otherwise keep anything in a requested band, and keep
+                // untagged results rather than discarding good releases on missing metadata.
+                if bands.contains(Category.adult) { return false }
+                return bands.isEmpty || !bands.isDisjoint(with: wanted)
+            }
             // Best-seeded first: seeders decide whether a stream keeps up at all.
             .sorted { $0.seeders > $1.seeders }
     }
@@ -81,6 +108,10 @@ struct ProwlarrAPI {
         let enable: Bool?
     }
 
+    private struct CategoryDTO: Decodable {
+        let id: Int?
+    }
+
     private struct ReleaseDTO: Decodable {
         let title: String?
         let indexer: String?
@@ -91,6 +122,7 @@ struct ProwlarrAPI {
         let magnetUrl: String?
         let infoHash: String?
         let publishDate: String?
+        let categories: [CategoryDTO]?
 
         func toRelease() -> TorrentRelease? {
             guard let title else { return nil }
@@ -103,7 +135,8 @@ struct ProwlarrAPI {
                 seeders: seeders ?? 0,
                 leechers: leechers ?? 0,
                 magnet: magnet,
-                publishedAt: publishDate.flatMap(ISO8601DateFormatter().date(from:))
+                publishedAt: publishDate.flatMap(ISO8601DateFormatter().date(from:)),
+                categoryIDs: (categories ?? []).compactMap(\.id)
             )
         }
 

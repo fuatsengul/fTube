@@ -38,7 +38,8 @@ struct VideoActionsProvider {
             systemImage: saved ? "bookmark.slash" : "bookmark"
         ) { library.toggleSaved(video) })
 
-        guard !video.authorID.isEmpty else { return actions }
+        // Channel actions are meaningless for a torrent, and following one would be nonsense.
+        guard !video.isTorrent, !video.authorID.isEmpty else { return actions }
 
         // Channel
         actions.append(VideoAction(
@@ -63,6 +64,17 @@ struct VideoActionsProvider {
         ) {
             if approved { profiles.removeApproved(channel) } else { profiles.approve(channel: channel) }
         })
+
+        // Forgetting: history entry, resume point, watch date, and any bound subtitle. For a
+        // torrent the server copy goes too, which is the last place a trace would remain.
+        if library.history.contains(where: { $0.id == video.id }) || library.isSaved(video) {
+            actions.append(VideoAction(
+                id: "erase",
+                title: "Remove from History",
+                systemImage: "trash",
+                isDestructive: true
+            ) { library.erase(video) })
+        }
 
         // Hiding
         actions.append(VideoAction(

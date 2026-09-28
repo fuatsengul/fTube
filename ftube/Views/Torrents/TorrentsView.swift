@@ -52,7 +52,7 @@ struct TorrentsView: View {
         .sheet(item: $picker) { picker in
             TorrentFilePicker(picker: picker) { file in
                 self.picker = nil
-                play(hash: picker.hash, file: file, title: picker.title)
+                play(hash: picker.hash, file: file, title: picker.title, magnet: picker.magnet)
             }
         }
         .alert("Couldn't open", isPresented: .constant(openError != nil)) {
@@ -141,10 +141,12 @@ struct TorrentsView: View {
                     return
                 }
                 if videos.count == 1 {
-                    play(hash: torrent.hash, file: videos[0], title: release.title)
+                    play(hash: torrent.hash, file: videos[0], title: release.title,
+                         magnet: release.magnet)
                 } else {
                     // A season pack: let them pick the episode rather than guessing.
-                    picker = TorrentPicker(hash: torrent.hash, title: release.title, files: videos)
+                    picker = TorrentPicker(hash: torrent.hash, title: release.title,
+                                           files: videos, magnet: release.magnet)
                 }
             } catch {
                 guard !error.isCancellation else { return }
@@ -153,7 +155,7 @@ struct TorrentsView: View {
         }
     }
 
-    private func play(hash: String, file: TorrentFile, title: String) {
+    private func play(hash: String, file: TorrentFile, title: String, magnet: String) {
         guard let api = TorrServerAPI(urlString: settings.torrServerURL),
               let url = api.streamURL(hash: hash, file: file) else {
             openError = "Couldn't build a stream URL."
@@ -161,7 +163,8 @@ struct TorrentsView: View {
         }
         coordinator.playTorrent(TorrentPlayback(
             hash: hash, url: url, title: ReleaseName.display(title), fileName: file.name,
-            serverURL: settings.torrServerURL, fileSizeBytes: file.lengthBytes
+            serverURL: settings.torrServerURL, fileSizeBytes: file.lengthBytes,
+            magnet: magnet, fileIndex: file.id
         ))
     }
 }
@@ -172,6 +175,7 @@ struct TorrentPicker: Identifiable {
     let hash: String
     let title: String
     let files: [TorrentFile]
+    let magnet: String
 }
 
 /// Everything the player needs for one torrent stream.
@@ -184,6 +188,18 @@ struct TorrentPlayback: Identifiable {
     let serverURL: String
     /// Needed to compute the OpenSubtitles hash for this exact file.
     var fileSizeBytes: Int64 = 0
+    /// Kept so the item can be replayed from history after TorrServer has dropped it.
+    var magnet: String = ""
+    var fileIndex: Int = 0
+    /// Carried through when replaying, so a remembered subtitle can be reused.
+    var subtitleFileID: Int?
+
+    /// The library's representation of this item.
+    var libraryRef: TorrentRef {
+        TorrentRef(magnet: magnet, infoHash: hash, fileIndex: fileIndex,
+                   fileName: fileName, fileSizeBytes: fileSizeBytes,
+                   subtitleFileID: subtitleFileID)
+    }
 }
 
 /// File chooser for season packs — sorted by name so episodes read in order.

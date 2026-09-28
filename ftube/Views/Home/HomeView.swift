@@ -106,7 +106,7 @@ struct HomeView: View {
                                      systemImage: "play.circle.fill", group: .main,
                                      kind: .continueWatching))
         }
-        if !library.history.isEmpty {
+        if !library.youtubeHistory.isEmpty {
             built.append(HomeSection(id: "recommended", title: "Recommended for You",
                                      systemImage: "sparkles", group: .main,
                                      kind: .recommended))
@@ -115,7 +115,7 @@ struct HomeView: View {
                                      kind: .recentlyWatched))
         }
         // Titles come straight from history, so these rows list instantly.
-        for watched in library.history.prefix(4) {
+        for watched in library.youtubeHistory.prefix(4) {
             built.append(HomeSection(id: "because:\(watched.id)", title: shortTitle(watched.title),
                                      systemImage: "wand.and.stars", group: .because,
                                      kind: .because(videoID: watched.id)))
@@ -265,7 +265,7 @@ struct HomeView: View {
     /// video. The per-video lookups run concurrently — done one after another this was the
     /// bulk of Home's start-up delay.
     private func recommendations() async -> [Video] {
-        let recent = Array(library.history.prefix(8))
+        let recent = Array(library.youtubeHistory.prefix(8))
         let watchedIDs = Set(library.history.map(\.id))
 
         let lists: [[Video]] = await withTaskGroup(of: (Int, [Video]).self) { group in
@@ -295,6 +295,9 @@ struct HomeView: View {
 
     /// Related videos for one watch — from what history already stores, else fetched.
     private func related(to videoID: String, ranked: Bool = true) async -> [Video] {
+        // Defence in depth: a torrent id must never reach the Invidious API, which would tell
+        // the YouTube side what's being watched here.
+        guard !videoID.hasPrefix("torrent:") else { return [] }
         if let stored = library.history.first(where: { $0.id == videoID })?.related, !stored.isEmpty {
             return ranked ? filtered(stored) : stored
         }

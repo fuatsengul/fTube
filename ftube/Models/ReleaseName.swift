@@ -17,6 +17,17 @@ enum ReleaseName {
         "internal", "limited", "unrated", "multi", "dual", "dubbed", "subbed",
     ]
 
+    /// The release group, which scene names put after the final dash.
+    static func group(_ raw: String) -> String? {
+        let name = (raw as NSString).deletingPathExtension
+        guard let dash = name.lastIndex(of: "-") else { return nil }
+        let candidate = String(name[name.index(after: dash)...])
+            .trimmingCharacters(in: .whitespaces)
+        // Guard against hyphenated titles: a group tag is short and has no spaces.
+        guard !candidate.isEmpty, candidate.count <= 20, !candidate.contains(" ") else { return nil }
+        return candidate
+    }
+
     static func display(_ raw: String, maxWords: Int = 9) -> String {
         let spaced = raw
             .replacingOccurrences(of: ".", with: " ")

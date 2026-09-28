@@ -228,11 +228,60 @@ final class Library: ObservableObject {
         persist(saved.map { $0.strippingRelated }, key: savedKey)
     }
 
+    // MARK: - Separating the two sources
+
+    /// History from YouTube only.
+    ///
+    /// Everything that talks to Invidious must read this rather than `history`: sending a
+    /// torrent-derived id to the YouTube side would leak what's being watched here, and
+    /// recommendations are built by asking Invidious about each history entry.
+    var youtubeHistory: [Video] { history.filter { !$0.isTorrent } }
+
+    /// Torrent items only, for views that keep the two apart.
+    var torrentHistory: [Video] { history.filter(\.isTorrent) }
+
+    /// Forgets an item completely: the history entry, where it was left, when it was watched,
+    /// and any subtitle bound to it. The caller drops the torrent from the server, which is the
+    /// last place a trace would remain.
+    func erase(_ video: Video) {
+        guard let profileID else { return }
+        history.removeAll { $0.id == video.id }
+        resumePositions.removeValue(forKey: video.id)
+        watchedDates.removeValue(forKey: video.id)
+        saved.removeAll { $0.id == video.id }
+
+        defaults.set(resumePositions, forKey: Self.resumeKey(profileID))
+        defaults.set(watchedDates.mapValues(\.timeIntervalSince1970),
+                     forKey: Self.watchedDatesKey(profileID))
+        if let savedKey { persist(saved.map { $0.strippingRelated }, key: savedKey) }
+        persistHistory()
+
+        // The cached subtitle file is the other thing on disk with a link to this.
+        if let fileID = video.torrent?.subtitleFileID {
+            let path = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ftube-sub-\(fileID).srt")
+            try? FileManager.default.removeItem(at: path)
+        }
+    }
+
+    /// Remembers the subtitle chosen for a torrent so replaying it doesn't spend another of the
+    /// day's downloads.
+    func rememberSubtitle(fileID: Int, language: String, for video: Video) {
+        guard video.isTorrent else { return }
+        for list in [\Library.history, \Library.saved] {
+            guard let index = self[keyPath: list].firstIndex(where: { $0.id == video.id }) else { continue }
+            self[keyPath: list][index].torrent?.subtitleFileID = fileID
+            self[keyPath: list][index].torrent?.subtitleLanguage = language
+        }
+        persistHistory()
+        if let savedKey { persist(saved.map { $0.strippingRelated }, key: savedKey) }
+    }
+
     /// Channels the user has watched, most-recent first, de-duplicated.
     var watchedChannels: [Channel] {
         var seen = Set<String>()
         var result: [Channel] = []
-        for v in history where !v.authorID.isEmpty {
+        for v in youtubeHistory where !v.authorID.isEmpty {
             if seen.insert(v.authorID).inserted {
                 result.append(Channel(id: v.authorID, name: v.author, thumbnailURL: v.authorThumbnailURL))
             }

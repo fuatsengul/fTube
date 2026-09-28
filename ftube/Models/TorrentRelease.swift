@@ -15,6 +15,8 @@ struct TorrentRelease: Identifiable, Hashable {
     /// A magnet link, or whatever the indexer gave us to resolve one.
     let magnet: String
     let publishedAt: Date?
+    /// Newznab category ids, used to keep the results to video and drop adult content.
+    var categoryIDs: [Int] = []
 
     // MARK: Parsed from the release name
 

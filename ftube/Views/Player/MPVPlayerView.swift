@@ -114,6 +114,8 @@ struct MPVPlayerScreen: View {
     /// Called on each tick while video is actually playing (drives kids' screen-time budget).
     /// Return `true` when the budget has run out, and playback stops.
     var onPlaybackTick: ((Double) -> Bool)?
+    /// Reports a downloaded subtitle so it can be bound to the item and reused.
+    var onSubtitleChosen: ((Int, String) -> Void)?
     /// Reports the playback position so it can be resumed later.
     var onProgress: ((Double, Double) -> Void)?
 
@@ -187,6 +189,7 @@ struct MPVPlayerScreen: View {
          subtitleSearch: SubtitleSearchContext? = nil,
          openSubtitles: OpenSubtitlesAPI? = nil,
          onPlaybackTick: ((Double) -> Bool)? = nil,
+         onSubtitleChosen: ((Int, String) -> Void)? = nil,
          onProgress: ((Double, Double) -> Void)? = nil,
          onExit: @escaping () -> Void) {
         self.source = source
@@ -203,6 +206,7 @@ struct MPVPlayerScreen: View {
         self.subtitleSearch = subtitleSearch
         self.openSubtitles = openSubtitles
         self.onPlaybackTick = onPlaybackTick
+        self.onSubtitleChosen = onSubtitleChosen
         self.onProgress = onProgress
         self.onExit = onExit
         _currentQuality = State(initialValue: source.label)
@@ -896,6 +900,7 @@ struct MPVPlayerScreen: View {
             currentEmbeddedSub = nil
             currentCaption = "online-\(result.id)"
             holder.controller?.addSubtitle(file)
+            onSubtitleChosen?(result.id, result.language)
             withAnimation { popup = nil }
             focus = .subtitles
             poke()

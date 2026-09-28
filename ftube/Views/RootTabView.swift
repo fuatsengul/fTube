@@ -33,8 +33,17 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     func play(_ video: Video, startAt: Double? = nil) {
-        session = PlaybackSession(video: video, startAt: startAt)
+        // A torrent-backed item can't be opened synchronously: TorrServer may have dropped it,
+        // so the magnet has to be re-added and its metadata fetched first.
+        if video.isTorrent {
+            torrentToResolve = video
+        } else {
+            session = PlaybackSession(video: video, startAt: startAt)
+        }
     }
+
+    /// A library item awaiting its torrent being re-added before it can play.
+    @Published var torrentToResolve: Video?
 
     func openChannel(id: String, name: String) {
         channel = Channel(id: id, name: name)
@@ -191,6 +200,12 @@ struct RootTabView: View {
             default: break   // .inactive is transient; tearing down there just causes churn
             }
         }
+        // A torrent item was chosen from history or favourites.
+        .onChange(of: coordinator.torrentToResolve) { _, video in
+            guard let video else { return }
+            coordinator.torrentToResolve = nil
+            Task { await replayTorrent(video) }
+        }
         // A link arrived from the web page or a browser extension.
         .onChange(of: remote.request) { _, request in
             guard let request else { return }
@@ -237,6 +252,38 @@ struct RootTabView: View {
 
     /// Opens a pushed magnet and plays its main video file. Multi-file releases just take the
     /// largest video — there's nobody at the TV to pick from a list when a link is pushed.
+    /// Re-opens a torrent from the library and plays it.
+    ///
+    /// The file may still be cached on the server, in which case this is immediate; otherwise
+    /// the magnet is re-added and we wait for peers, which is why it reports progress.
+    private func replayTorrent(_ video: Video) async {
+        guard let ref = video.torrent else { return }
+        guard let api = TorrServerAPI(urlString: settings.torrServerURL) else {
+            coordinator.showRemoteStatus("Torrent streaming isn't set up in Options.", isError: true)
+            return
+        }
+        coordinator.showRemoteStatus("Opening \(video.title)…")
+        defer { if coordinator.remoteStatus?.isError == false { coordinator.remoteStatus = nil } }
+        do {
+            let torrent = try await api.openTorrent(magnet: ref.magnet)
+            // Prefer the exact file that was watched; fall back to the main video if the
+            // release's contents have shifted.
+            let file = torrent.files.first { $0.id == ref.fileIndex } ?? torrent.primaryVideo
+            guard let file, let url = api.streamURL(hash: torrent.hash, file: file) else {
+                coordinator.showRemoteStatus("That file isn't in the torrent any more.", isError: true)
+                return
+            }
+            coordinator.playTorrent(TorrentPlayback(
+                hash: torrent.hash, url: url, title: video.title, fileName: file.name,
+                serverURL: settings.torrServerURL, fileSizeBytes: file.lengthBytes,
+                magnet: ref.magnet, fileIndex: file.id, subtitleFileID: ref.subtitleFileID
+            ))
+        } catch {
+            coordinator.showRemoteStatus(
+                "Couldn't reopen this — the torrent may have no seeders now.", isError: true)
+        }
+    }
+
     /// Queues a pushed magnet rather than blocking on it. Finding peers and fetching
     /// metadata can take most a minute, so it prepares behind the banner while you carry on.
     private func playRemoteMagnet(_ magnet: String) async {

@@ -1,6 +1,27 @@
 import Foundation
 
-/// A YouTube video as surfaced through an Invidious instance.
+/// A torrent-backed item's identity and playback details.
+///
+/// Carried on `Video` so history, favourites, resume and the card UI work for torrents without
+/// a parallel type — twelve files consume `Video` directly, including the UIKit collection
+/// views that exist for the A8's sake.
+struct TorrentRef: Codable, Hashable {
+    /// The magnet, not just the hash: TorrServer needs it to re-add the torrent after a
+    /// restart, so without it a history entry can't be replayed at all.
+    let magnet: String
+    let infoHash: String
+    let fileIndex: Int
+    let fileName: String
+    let fileSizeBytes: Int64
+    /// The subtitle last used with this file, so replaying doesn't spend another download.
+    var subtitleFileID: Int?
+    var subtitleLanguage: String?
+
+    /// Stable id for the library, distinct from any YouTube video id.
+    var itemID: String { "torrent:\(infoHash):\(fileIndex)" }
+}
+
+/// A YouTube video as surfaced through an Invidious instance, or a torrent-backed item.
 struct Video: Identifiable, Hashable, Codable {
     let id: String            // videoId
     var title: String
@@ -19,6 +40,14 @@ struct Video: Identifiable, Hashable, Codable {
     var likeCount: Int?
     var related: [Video] = []
 
+    /// Set for torrent-backed items; `nil` means this came from YouTube.
+    ///
+    /// Anything that talks to Invidious must check this first — a torrent's id must never be
+    /// sent to the YouTube side.
+    var torrent: TorrentRef?
+
+    var isTorrent: Bool { torrent != nil }
+
     init(
         id: String,
         title: String,
@@ -33,7 +62,8 @@ struct Video: Identifiable, Hashable, Codable {
         authorThumbnailURL: URL? = nil,
         subCountText: String? = nil,
         likeCount: Int? = nil,
-        related: [Video] = []
+        related: [Video] = [],
+        torrent: TorrentRef? = nil
     ) {
         self.id = id
         self.title = title
@@ -49,6 +79,22 @@ struct Video: Identifiable, Hashable, Codable {
         self.subCountText = subCountText
         self.likeCount = likeCount
         self.related = related
+        self.torrent = torrent
+    }
+
+    /// Builds a library item for a torrent file.
+    static func forTorrent(_ ref: TorrentRef, title: String, durationSeconds: Int = 0,
+                           thumbnailURL: URL? = nil) -> Video {
+        Video(
+            id: ref.itemID,
+            title: title,
+            // No channel concept here; the release group is the closest honest equivalent.
+            author: ReleaseName.group(ref.fileName) ?? "Torrent",
+            authorID: "",
+            lengthSeconds: durationSeconds,
+            thumbnailURL: thumbnailURL,
+            torrent: ref
+        )
     }
 
     /// A copy without the related-videos payload, to keep persisted data small.
