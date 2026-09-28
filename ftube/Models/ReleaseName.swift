@@ -17,6 +17,29 @@ enum ReleaseName {
         "internal", "limited", "unrated", "multi", "dual", "dubbed", "subbed",
     ]
 
+    /// Splits a release name into a searchable title and its year.
+    ///
+    /// The year is what separates a remake from the original, so it's worth pulling out rather
+    /// than leaving in the query string where it reads as part of the title.
+    static func titleAndYear(_ raw: String) -> (title: String, year: Int?) {
+        let cleaned = display(raw)
+        let words = cleaned.split(separator: " ").map(String.init)
+        // Films are released between the dawn of cinema and a little ahead of now.
+        let thisYear = Calendar.current.component(.year, from: Date())
+        for (index, word) in words.enumerated().reversed() {
+            let bare = word.trimmingCharacters(in: CharacterSet(charactersIn: "()[]"))
+            if let year = Int(bare), (1900 ... thisYear + 1).contains(year) {
+                var remaining = Array(words[..<index])
+                // Some names repeat the year ("Interstellar.2014.2014"); drop the duplicate so
+                // it doesn't end up inside the search title.
+                while let last = remaining.last, Int(last) == year { remaining.removeLast() }
+                let title = remaining.joined(separator: " ")
+                return (title.isEmpty ? cleaned : title, year)
+            }
+        }
+        return (cleaned, nil)
+    }
+
     /// The release group, which scene names put after the final dash.
     static func group(_ raw: String) -> String? {
         let name = (raw as NSString).deletingPathExtension

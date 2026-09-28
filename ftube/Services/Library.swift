@@ -264,6 +264,22 @@ final class Library: ObservableObject {
         }
     }
 
+    /// Attaches artwork to a library item once it has been looked up.
+    func setArtwork(_ url: URL, for itemID: String) {
+        var changed = false
+        for index in history.indices where history[index].id == itemID {
+            history[index].thumbnailURL = url
+            changed = true
+        }
+        for index in saved.indices where saved[index].id == itemID {
+            saved[index].thumbnailURL = url
+            changed = true
+        }
+        guard changed else { return }
+        persistHistory()
+        if let savedKey { persist(saved.map { $0.strippingRelated }, key: savedKey) }
+    }
+
     /// Remembers the subtitle chosen for a torrent so replaying it doesn't spend another of the
     /// day's downloads.
     func rememberSubtitle(fileID: Int, language: String, for video: Video) {

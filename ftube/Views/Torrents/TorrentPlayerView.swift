@@ -89,7 +89,14 @@ struct TorrentPlayerView: View {
                 stats.start(api: api, hash: playback.hash)
             }
             // Torrent watches join the same history as YouTube ones.
-            library.recordWatch(Video.forTorrent(playback.libraryRef, title: playback.title))
+            let item = Video.forTorrent(playback.libraryRef, title: playback.title)
+            library.recordWatch(item)
+            // Artwork arrives after the fact; a release name is all we start with.
+            Task {
+                guard let tmdb = TMDbAPI(apiKey: settings.tmdbAPIKey),
+                      let art = await tmdb.artwork(forReleaseName: playback.fileName) else { return }
+                library.setArtwork(art, for: item.id)
+            }
         }
         .onDisappear { stats.stop() }
     }

@@ -215,6 +215,7 @@ struct TorrentSettingsView: View {
     @State private var torrStatus: TestResult = .untested
     @State private var prowlarrStatus: TestResult = .untested
     @State private var indexers: [String] = []
+    @State private var tmdbDraft = ""
 
     /// Per-service so one failure can't hide the other's result — a single joined string went
     /// blank whenever both clients failed to build, which just looked like an empty box.
@@ -260,6 +261,18 @@ struct TorrentSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Artwork") {
+                TextField("TMDb API key", text: $tmdbDraft).autocorrectionDisabled()
+                Button {
+                    settings.tmdbAPIKey = tmdbDraft.trimmingCharacters(in: .whitespaces)
+                } label: {
+                    Label("Save", systemImage: "checkmark.circle")
+                }
+                Text("Torrent releases carry only a name, so posters are looked up on TMDb to stop them looking bare next to YouTube thumbnails. Free key from themoviedb.org.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Compatibility") {
                 Toggle(isOn: $settings.hideUnplayableReleases) {
                     VStack(alignment: .leading) {
@@ -276,6 +289,7 @@ struct TorrentSettingsView: View {
             torrDraft = settings.torrServerURL
             prowlarrDraft = settings.prowlarrURL
             keyDraft = settings.prowlarrAPIKey
+            tmdbDraft = settings.tmdbAPIKey
         }
     }
 

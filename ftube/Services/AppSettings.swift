@@ -71,6 +71,12 @@ final class AppSettings: ObservableObject {
 
     var subtitleSearchConfigured: Bool { !openSubtitlesAPIKey.isEmpty }
 
+    /// TMDb, used only to find artwork for torrent items — they arrive with a release name and
+    /// nothing else, which looks bare beside YouTube's thumbnails.
+    @Published var tmdbAPIKey: String {
+        didSet { UserDefaults.standard.set(tmdbAPIKey, forKey: Keys.tmdbKey) }
+    }
+
     /// Languages offered in the picker, in the order most useful here.
     static let subtitleLanguageChoices: [(code: String, name: String)] = [
         ("tr", "Turkish"), ("en", "English"), ("de", "German"), ("fr", "French"),
@@ -99,6 +105,7 @@ final class AppSettings: ObservableObject {
         static let osAPIKey = "ftube.openSubtitlesAPIKey"
         static let osUsername = "ftube.openSubtitlesUsername"
         static let osPassword = "ftube.openSubtitlesPassword"
+        static let tmdbKey = "ftube.tmdbAPIKey"
         static let sponsorBlock = "ftube.sponsorBlockEnabled"
         static let sponsorCategories = "ftube.sponsorCategories"
         static let remote = "ftube.remoteEnabled"
@@ -136,6 +143,7 @@ final class AppSettings: ObservableObject {
         openSubtitlesAPIKey = defaults.string(forKey: Keys.osAPIKey) ?? ""
         openSubtitlesUsername = defaults.string(forKey: Keys.osUsername) ?? ""
         openSubtitlesPassword = defaults.string(forKey: Keys.osPassword) ?? ""
+        tmdbAPIKey = defaults.string(forKey: Keys.tmdbKey) ?? ""
         if let raw = defaults.array(forKey: Keys.sponsorCategories) as? [String] {
             sponsorCategories = Set(raw.compactMap(SponsorCategory.init(rawValue:)))
         } else {
@@ -176,6 +184,7 @@ final class AppSettings: ObservableObject {
             ("provisionTorrServerURL", { self.torrServerURL = $0 }),
             ("provisionProwlarrURL", { self.prowlarrURL = $0 }),
             ("provisionProwlarrKey", { self.prowlarrAPIKey = $0 }),
+            ("provisionTMDbKey", { self.tmdbAPIKey = $0 }),
         ]
         for entry in provisioned {
             guard let value = defaults.string(forKey: entry.argument), !value.isEmpty else { continue }
