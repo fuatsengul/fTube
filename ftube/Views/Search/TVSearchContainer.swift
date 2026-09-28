@@ -8,8 +8,6 @@ final class SearchResultsModel: ObservableObject {
     /// Torrent releases for the same query, shown in their own section.
     @Published var releases: [TorrentRelease] = []
     @Published var recents: [String] = []
-    /// Set when a past search is re-run, so the field reflects it.
-    var pendingQuery: String?
     /// Which sources the viewer has chosen to search. Published so changing it can re-run the
     /// current query rather than only filtering what's already on screen.
     @Published var scope: SearchScope = .all
@@ -80,7 +78,6 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         let results = CombinedResultsCollectionViewController()
         results.onSelectVideo = onSelect
         results.onSelectRelease = onSelectRelease
-        results.onSelectRecent = onSelectRecent
         results.onRemoveRecent = onRemoveRecent
         results.isPlayable = isPlayable
         results.onScopeChange = onScopeChange
