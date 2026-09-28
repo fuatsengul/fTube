@@ -14,6 +14,15 @@ struct TorrentQueueBanner: View {
             VStack(alignment: .trailing, spacing: 10) {
                 ForEach(queue.items) { item in
                     TorrentQueueRow(item: item) { select(item) }
+                        .contextMenu {
+                            // The banner is where the queue lives now that the tab is gone, so
+                            // cancelling has to be possible from here.
+                            Button(role: .destructive) {
+                                queue.remove(item.id, api: TorrServerAPI(urlString: settings.torrServerURL))
+                            } label: {
+                                Label("Remove from queue", systemImage: "trash")
+                            }
+                        }
                 }
             }
             // Its own focus section, so moving right from the content reaches the banner
