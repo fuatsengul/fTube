@@ -96,6 +96,16 @@ struct TVSearchContainer: UIViewControllerRepresentable {
             searchController?.searchBar.resignFirstResponder()
         }
 
+        // Setting `text` only takes effect before the controller is presented — afterwards
+        // tvOS owns the field and the change neither shows nor fires searchResultsUpdater. So
+        // the field is updated for display, and the search is run explicitly.
+        results.onSelectRecent = { [weak searchController] term in
+            // `searchTextField` is iOS-only; `text` is all tvOS exposes, and it only takes
+            // effect before presentation — so the search is run explicitly below regardless.
+            searchController?.searchBar.text = term
+            onSelectRecent(term)
+        }
+
         // Setting the text drives searchResultsUpdater exactly as typing would.
         if let initialQuery, !initialQuery.isEmpty {
             searchController.searchBar.text = initialQuery
