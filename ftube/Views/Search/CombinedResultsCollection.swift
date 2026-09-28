@@ -314,6 +314,9 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
     /// Only worth showing once there's something to filter, and only when both sources are
     /// actually in play.
     var showsScopeBar = false
+    /// Drives the in-flight cue. The background status label only appears when the whole
+    /// collection is empty, so with recents on screen a search showed no sign of running.
+    var isSearching = false
     private let statusLabel = UILabel()
 
     private static let sideInset: CGFloat = 60
@@ -345,7 +348,8 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
     }
 
     func update(recents: [String], videos: [Video], releases: [TorrentRelease],
-                showsScopeBar: Bool, status: String?) {
+                showsScopeBar: Bool, isSearching: Bool, status: String?) {
+        self.isSearching = isSearching
         self.recents = recents
         self.videos = videos
         self.releases = releases
@@ -449,9 +453,16 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         let titles: [Kind: String] = [.scope: "", .recents: "Recent Searches",
                                       .videos: "Videos", .releases: "Torrents"]
         if let header = view as? SectionHeaderView, let section = Kind(rawValue: indexPath.section) {
-            // Hide the heading when its section is empty, rather than leaving a floating label.
             let count = self.collectionView(collectionView, numberOfItemsInSection: indexPath.section)
-            header.configure(title: count == 0 ? "" : (titles[section] ?? ""))
+            if count == 0, isSearching, section == .videos || section == .releases {
+                // An empty section that's still waiting says so, rather than looking finished.
+                let inScope = (section == .videos && scope != .torrents)
+                    || (section == .releases && scope != .videos)
+                header.configure(title: inScope ? "\(titles[section] ?? "") — searching…" : "")
+            } else {
+                // Hide the heading when its section is empty, rather than a floating label.
+                header.configure(title: count == 0 ? "" : (titles[section] ?? ""))
+            }
         }
         return view
     }

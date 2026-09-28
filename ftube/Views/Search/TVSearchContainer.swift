@@ -124,6 +124,7 @@ struct TVSearchContainer: UIViewControllerRepresentable {
                                             videos: model.videos,
                                             releases: model.releases,
                                             showsScopeBar: showsScopeBar,
+                                            isSearching: model.isSearching,
                                             status: emptyMessage)
     }
 

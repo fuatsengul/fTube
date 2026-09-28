@@ -45,8 +45,11 @@ struct SearchView: View {
                     .menu(for: video)
             },
             onSelectRelease: enqueue,
-            // Setting the field drives the search; running it here as well would duplicate it.
-            onSelectRecent: { _ in },
+            onSelectRecent: { term in
+                model.searchTask?.cancel()
+                model.query = term
+                model.searchTask = Task { await runSearch(term) }
+            },
             onRemoveRecent: { library.removeSearch($0) },
             isPlayable: { !settings.hideUnplayableReleases || $0.codec.playsDirectly },
             showsScopeBar: searchesTorrents,
