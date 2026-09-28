@@ -10,8 +10,9 @@ final class SearchResultsModel: ObservableObject {
     @Published var recents: [String] = []
     /// Set when a past search is re-run, so the field reflects it.
     var pendingQuery: String?
-    /// Which sources the viewer has chosen to see.
-    var scope: SearchScope = .all
+    /// Which sources the viewer has chosen to search. Published so changing it can re-run the
+    /// current query rather than only filtering what's already on screen.
+    @Published var scope: SearchScope = .all
     @Published var isSearching = false
     @Published var message: String?
     @Published var query = ""

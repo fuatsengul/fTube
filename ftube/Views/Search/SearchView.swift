@@ -51,8 +51,8 @@ struct SearchView: View {
             },
             onRemoveRecent: { library.removeSearch($0) },
             isPlayable: { !settings.hideUnplayableReleases || $0.codec.playsDirectly },
-            showsScopeBar: searchesTorrents && !(model.videos.isEmpty && model.releases.isEmpty),
-            onScopeChange: { model.scope = $0 },
+            showsScopeBar: searchesTorrents,
+            onScopeChange: changeScope,
             initialQuery: Self.debugQuery
         )
         .ignoresSafeArea()
@@ -74,9 +74,14 @@ struct SearchView: View {
             return "A grown-up needs to approve some channels first,\nin Options → Parental Controls."
         }
         if model.query.isEmpty {
-            return isChild
-                ? "Find videos from your \(profiles.approvedChannels.count) channels."
-                : "Search for videos — no ads, no tracking."
+            if isChild {
+                return "Find videos from your \(profiles.approvedChannels.count) channels."
+            }
+            switch model.scope {
+            case .all: return "Search YouTube and torrents."
+            case .videos: return "Searching YouTube only — no ads, no tracking."
+            case .torrents: return "Searching torrents only."
+            }
         }
         return "Nothing matches “\(model.query)”."
     }
@@ -103,19 +108,37 @@ struct SearchView: View {
         }
     }
 
-    /// Queries both sources at once. A slow indexer shouldn't hold up YouTube results, so each
-    /// section fills in as it arrives rather than waiting for the other.
+    /// Switching source re-runs the current query, since the scope decides which services are
+    /// asked — not merely which results are shown.
+    private func changeScope(_ scope: SearchScope) {
+        model.scope = scope
+        let text = model.query.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return }
+        model.searchTask?.cancel()
+        model.searchTask = Task { await runSearch(text) }
+    }
+
+    /// Queries the sources in scope, in parallel. A slow indexer shouldn't hold up YouTube
+    /// results, so each section fills in as it arrives rather than waiting for the other.
+    ///
+    /// The scope gates the request itself: choosing Torrents means the query is never sent to
+    /// Invidious at all, rather than being sent and then hidden.
     private func runSearch(_ text: String) async {
         let token = model.beginSearch()
         defer { model.finishSearch(token) }
 
         model.recents = library.searchHistory
+        let scope = model.scope
+        if scope == .torrents { model.videos = [] }
+        if scope == .videos { model.releases = [] }
 
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { await searchVideos(text, token: token) }
-            if searchesTorrents {
+            if scope != .torrents {
+                group.addTask { await searchVideos(text, token: token) }
+            }
+            if scope != .videos, searchesTorrents {
                 group.addTask { await searchReleases(text, token: token) }
-            } else {
+            } else if !searchesTorrents {
                 await MainActor.run { model.releases = [] }
             }
         }
