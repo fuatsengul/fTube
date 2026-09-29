@@ -130,7 +130,9 @@ struct RootTabView: View {
         .overlay(alignment: .topTrailing) {
             VStack(alignment: .trailing, spacing: 12) {
                 ScreenTimePill()
-                TorrentQueueBanner()
+                // Search shows the queue as a reachable section of its own collection, since
+                // its presented search controller makes this overlay unreachable.
+                if selection != "search" { TorrentQueueBanner() }
             }
             .padding(.trailing, 60)
             .padding(.top, 4)

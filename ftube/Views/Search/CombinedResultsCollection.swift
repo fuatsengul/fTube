@@ -201,6 +201,82 @@ final class ScopeCell: UICollectionViewCell {
     }
 }
 
+/// A queued torrent, reachable by moving up from the results.
+final class QueuedTorrentCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
+    static let reuseID = "QueuedTorrentCell"
+
+    var menuProvider: (() -> UIMenu?)?
+    private let title = UILabel()
+    private let status = UILabel()
+    private let icon = UIImageView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        title.font = .systemFont(ofSize: 24, weight: .semibold)
+        status.font = .monospacedDigitSystemFont(ofSize: 20, weight: .regular)
+        icon.contentMode = .scaleAspectFit
+
+        let text = UIStackView(arrangedSubviews: [title, status])
+        text.axis = .horizontal
+        text.spacing = 14
+        text.alignment = .firstBaseline
+
+        let row = UIStackView(arrangedSubviews: [icon, text])
+        row.axis = .horizontal
+        row.spacing = 14
+        row.alignment = .center
+        row.isLayoutMarginsRelativeArrangement = true
+        row.layoutMargins = .init(top: 12, left: 22, bottom: 12, right: 22)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            row.topAnchor.constraint(equalTo: contentView.topAnchor),
+            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 26),
+        ])
+        contentView.layer.cornerRadius = 14
+        contentView.clipsToBounds = true
+        addInteraction(UIContextMenuInteraction(delegate: self))
+        applyStyle()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let menu = menuProvider?() else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+    }
+
+    func configure(item: QueuedTorrent) {
+        title.text = item.title
+        status.text = item.statusText
+        switch item.state {
+        case .resolving, .buffering: icon.image = UIImage(systemName: "arrow.down")
+        case .ready: icon.image = UIImage(systemName: "play.fill")
+        case .failed: icon.image = UIImage(systemName: "exclamationmark.triangle.fill")
+        }
+        applyStyle()
+    }
+
+    private func applyStyle() {
+        let focused = isFocused
+        contentView.backgroundColor = focused ? .white : UIColor(white: 1, alpha: 0.10)
+        title.textColor = focused ? .black : .white
+        status.textColor = focused ? UIColor(white: 0, alpha: 0.55) : UIColor(white: 1, alpha: 0.55)
+        icon.tintColor = focused ? .black : .systemGreen
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        coordinator.addCoordinatedAnimations({
+            self.applyStyle()
+            self.transform = self.isFocused ? CGAffineTransform(scaleX: 1.02, y: 1.02) : .identity
+        }, completion: nil)
+    }
+}
+
 /// A past search term, offered when the field is empty.
 final class RecentSearchCell: UICollectionViewCell, UIContextMenuInteractionDelegate {
     static let reuseID = "RecentSearchCell"
@@ -292,13 +368,15 @@ final class SectionHeaderView: UICollectionReusableView {
 /// and forcing either into the other's form loses information. Compositional layout lets each
 /// section keep its own rules while the focus engine still sees a single, coherent list.
 final class CombinedResultsCollectionViewController: UICollectionViewController {
-    enum Kind: Int, CaseIterable { case scope, recents, videos, releases }
+    enum Kind: Int, CaseIterable { case queue, scope, recents, videos, releases }
 
     var onSelectVideo: ((Video) -> Void)?
     var onSelectRelease: ((TorrentRelease) -> Void)?
     var onSelectRecent: ((String) -> Void)?
     var onRemoveRecent: ((String) -> Void)?
     var onScopeChange: ((SearchScope) -> Void)?
+    var onSelectQueued: ((QueuedTorrent) -> Void)?
+    var onRemoveQueued: ((QueuedTorrent) -> Void)?
     /// Which sources are shown. Stacking both meant scrolling past every video to reach a
     /// release, which is the wrong default when you came looking for one.
     var scope: SearchScope = .all
@@ -308,6 +386,12 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
     var isPlayable: ((TorrentRelease) -> Bool) = { _ in true }
     var watchedFractions: [String: Double] = [:]
 
+    /// Queued torrents live in the collection on this screen, not in the floating banner.
+    ///
+    /// `UISearchContainerViewController` presents its search controller, and a presented view
+    /// controller owns focus exclusively — so an overlay outside it is simply unreachable.
+    /// Putting the queue in the collection is what gives it a focus route at all.
+    private(set) var queued: [QueuedTorrent] = []
     private(set) var recents: [String] = []
     private(set) var videos: [Video] = []
     private(set) var releases: [TorrentRelease] = []
@@ -336,6 +420,8 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         collectionView.register(ReleaseCell.self, forCellWithReuseIdentifier: ReleaseCell.reuseID)
         collectionView.register(RecentSearchCell.self, forCellWithReuseIdentifier: RecentSearchCell.reuseID)
         collectionView.register(ScopeCell.self, forCellWithReuseIdentifier: ScopeCell.reuseID)
+        collectionView.register(QueuedTorrentCell.self,
+                                forCellWithReuseIdentifier: QueuedTorrentCell.reuseID)
         collectionView.register(SectionHeaderView.self,
                                 forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
                                 withReuseIdentifier: SectionHeaderView.reuseID)
@@ -347,14 +433,16 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         collectionView.backgroundView = statusLabel
     }
 
-    func update(recents: [String], videos: [Video], releases: [TorrentRelease],
-                showsScopeBar: Bool, isSearching: Bool, status: String?) {
+    func update(queued: [QueuedTorrent], recents: [String], videos: [Video],
+                releases: [TorrentRelease], showsScopeBar: Bool, isSearching: Bool,
+                status: String?) {
         self.isSearching = isSearching
+        self.queued = queued
         self.recents = recents
         self.videos = videos
         self.releases = releases
         self.showsScopeBar = showsScopeBar
-        let empty = recents.isEmpty && videos.isEmpty && releases.isEmpty
+        let empty = queued.isEmpty && recents.isEmpty && videos.isEmpty && releases.isEmpty
         statusLabel.text = empty ? status : nil
         collectionView.reloadData()
     }
@@ -365,6 +453,7 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         UICollectionViewCompositionalLayout { index, environment in
             guard let kind = Kind(rawValue: index) else { return nil }
             switch kind {
+            case .queue:    return listSection(height: 74)
             case .scope:    return scopeSection()
             case .recents:  return listSection(height: 74)
             case .videos:   return gridSection(environment: environment)
@@ -437,6 +526,7 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
     override func collectionView(_ collectionView: UICollectionView,
                                  numberOfItemsInSection section: Int) -> Int {
         switch Kind(rawValue: section) {
+        case .queue:    return queued.count
         case .scope:    return showsScopeBar ? SearchScope.allCases.count : 0
         case .recents:  return recents.count
         case .videos:   return scope == .torrents ? 0 : videos.count
@@ -450,7 +540,8 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
                                  at indexPath: IndexPath) -> UICollectionReusableView {
         let view = collectionView.dequeueReusableSupplementaryView(
             ofKind: kind, withReuseIdentifier: SectionHeaderView.reuseID, for: indexPath)
-        let titles: [Kind: String] = [.scope: "", .recents: "Recent Searches",
+        let titles: [Kind: String] = [.queue: "Downloading", .scope: "",
+                                      .recents: "Recent Searches",
                                       .videos: "Videos", .releases: "Torrents"]
         if let header = view as? SectionHeaderView, let section = Kind(rawValue: indexPath.section) {
             let count = self.collectionView(collectionView, numberOfItemsInSection: indexPath.section)
@@ -475,6 +566,19 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
                 withReuseIdentifier: ScopeCell.reuseID, for: indexPath)
             if let scopeValue = SearchScope(rawValue: indexPath.item) {
                 (cell as? ScopeCell)?.configure(scope: scopeValue, isSelected: scopeValue == scope)
+            }
+            return cell
+
+        case .queue:
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: QueuedTorrentCell.reuseID, for: indexPath)
+            let item = queued[indexPath.item]
+            (cell as? QueuedTorrentCell)?.configure(item: item)
+            (cell as? QueuedTorrentCell)?.menuProvider = { [weak self] in
+                UIMenu(children: [
+                    UIAction(title: "Remove from queue", image: UIImage(systemName: "trash"),
+                             attributes: .destructive) { _ in self?.onRemoveQueued?(item) },
+                ])
             }
             return cell
 
@@ -515,6 +619,8 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
 
     override func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         switch Kind(rawValue: indexPath.section) {
+        case .queue:
+            onSelectQueued?(queued[indexPath.item])
         case .scope:
             guard let picked = SearchScope(rawValue: indexPath.item) else { return }
             scope = picked

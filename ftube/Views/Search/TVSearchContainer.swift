@@ -67,6 +67,11 @@ struct TVSearchContainer: UIViewControllerRepresentable {
     /// Whether both sources are in play, which is the only time a scope switch means anything.
     let showsScopeBar: Bool
     let onScopeChange: (SearchScope) -> Void
+    /// Queued torrents, shown in the collection rather than the floating banner: a presented
+    /// search controller owns focus, so an overlay outside it can't be reached.
+    let queued: [QueuedTorrent]
+    let onSelectQueued: (QueuedTorrent) -> Void
+    let onRemoveQueued: (QueuedTorrent) -> Void
     /// Debug only: pre-fills the search bar so results can be inspected without the keyboard.
     var initialQuery: String?
 
@@ -81,6 +86,8 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         results.onRemoveRecent = onRemoveRecent
         results.isPlayable = isPlayable
         results.onScopeChange = onScopeChange
+        results.onSelectQueued = onSelectQueued
+        results.onRemoveQueued = onRemoveQueued
         results.onReachEnd = { [weak model] in model?.loadMore?() }
         results.watchedFractions = watchedFractions
         results.videoMenu = menuProvider
@@ -130,7 +137,8 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         context.coordinator.results?.watchedFractions = watchedFractions
         context.coordinator.results?.videoMenu = menuProvider
         context.coordinator.results?.isPlayable = isPlayable
-        context.coordinator.results?.update(recents: model.recents,
+        context.coordinator.results?.update(queued: queued,
+                                            recents: model.recents,
                                             videos: model.videos,
                                             releases: model.releases,
                                             showsScopeBar: showsScopeBar,

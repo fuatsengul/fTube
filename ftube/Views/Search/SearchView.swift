@@ -54,6 +54,9 @@ struct SearchView: View {
             isPlayable: { !settings.hideUnplayableReleases || $0.codec.playsDirectly },
             showsScopeBar: searchesTorrents,
             onScopeChange: changeScope,
+            queued: queue.items,
+            onSelectQueued: playQueued,
+            onRemoveQueued: { queue.remove($0.id, api: TorrServerAPI(urlString: settings.torrServerURL)) },
             initialQuery: Self.debugQuery
         )
         .ignoresSafeArea()
@@ -190,6 +193,25 @@ struct SearchView: View {
             guard !Task.isCancelled, !error.isCancellation else { return }
             model.releases = []
         }
+    }
+
+    /// Plays a queued torrent, or dismisses it if it failed.
+    private func playQueued(_ item: QueuedTorrent) {
+        let api = TorrServerAPI(urlString: settings.torrServerURL)
+        if case .failed = item.state {
+            queue.remove(item.id, api: api)
+            return
+        }
+        // Playable as soon as there's a file, even mid-buffer — a healthy swarm is watchable
+        // long before the target is reached.
+        guard let api, let hash = item.hash, let file = item.file,
+              let url = api.streamURL(hash: hash, file: file) else { return }
+        coordinator.playTorrent(TorrentPlayback(
+            hash: hash, url: url, title: item.title, fileName: file.name,
+            serverURL: settings.torrServerURL, fileSizeBytes: file.lengthBytes,
+            magnet: item.magnet, fileIndex: file.id
+        ))
+        queue.handOff(item.id)
     }
 
     /// Chosen releases go through the queue, so finding peers and buffering happens behind the
