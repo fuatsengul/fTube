@@ -69,10 +69,14 @@ struct TorrentPlayerView: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var settings: AppSettings
     @StateObject private var stats = TorrentStatsMonitor()
+    /// The subtitle chosen last time for this file, resolved from the local cache or re-fetched.
+    @State private var rememberedSubtitle: URL?
     @Environment(\.dismiss) private var dismiss
 
     /// Resume is keyed by torrent hash + file, since these have no video id.
-    private var resumeKey: String { "torrent:\(playback.hash):\(playback.fileName)" }
+    /// Must be the library item's id: Continue Watching, progress bars and erase all look the
+    /// position up by that. Keying it by filename left torrents out of all three.
+    private var resumeKey: String { playback.libraryRef.itemID }
 
     var body: some View {
         MPVPlayerScreen(
@@ -87,6 +91,7 @@ struct TorrentPlayerView: View {
             channel: playback.fileName,
             // Now Playing reaches every phone in the Home, so the release name stays local.
             anonymousNowPlaying: true,
+            externalSubtitle: rememberedSubtitle,
             statusLine: stats.line,
             preferredSubtitleLanguages: settings.subtitleLanguages,
             subtitleSearch: SubtitleSearchContext(
@@ -104,7 +109,11 @@ struct TorrentPlayerView: View {
                 library.saveResume(videoID: resumeKey, seconds: seconds, duration: total)
             },
             onExit: {
-                releaseTorrent()
+                // The torrent stays on the server: the queue may have downloaded the whole film,
+                // and dropping it here threw that away and made resuming start from zero.
+                // TorrServer idles it after 30s without a reader, and the disk cache is capped;
+                // it's removed for good by erasing it from history.
+                stats.stop()
                 dismiss()
             }
         )
@@ -123,14 +132,21 @@ struct TorrentPlayerView: View {
             }
         }
         .onDisappear { stats.stop() }
+        .task { await resolveRememberedSubtitle() }
     }
 
-    /// Drops the torrent from TorrServer on the way out so its cache is freed for whatever
-    /// gets played next — the cache is capped, and stale torrents evict live pieces.
-    private func releaseTorrent() {
-        stats.stop()
-        guard let api = TorrServerAPI(urlString: playback.serverURL) else { return }
-        let hash = playback.hash
-        Task.detached { await api.remove(hash: hash) }
+    /// Finds the subtitle last used with this file: the cached copy if it's still on disk,
+    /// otherwise re-fetched by id — which spends a download, but only when the cache is gone.
+    private func resolveRememberedSubtitle() async {
+        guard let fileID = playback.subtitleFileID else { return }
+        let cached = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ftube-sub-\(fileID).srt")
+        if FileManager.default.fileExists(atPath: cached.path) {
+            rememberedSubtitle = cached
+            return
+        }
+        guard let api = OpenSubtitlesAPI(settings: settings),
+              let file = try? await api.downloadSubtitleFile(fileID: fileID) else { return }
+        rememberedSubtitle = file
     }
 }

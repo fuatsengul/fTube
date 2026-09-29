@@ -4,6 +4,9 @@ import SwiftUI
 /// user selection, with an editing mode for renaming, restyling, adding and removing profiles.
 struct ProfilePickerView: View {
     @EnvironmentObject private var profiles: ProfileStore
+    /// Called once a profile is chosen — including the current one, which changes nothing and
+    /// so wouldn't otherwise lead anywhere when the picker is shown inside the app.
+    var onChosen: (() -> Void)? = nil
 
     @State private var isEditing = false
     @State private var editingProfile: Profile?
@@ -85,7 +88,7 @@ struct ProfilePickerView: View {
     private func choose(_ profile: Profile) {
         // A profile with its own PIN asks for it straight away, whether entering or editing.
         guard profiles.hasPIN(profile) else {
-            if isEditing { editingProfile = profile } else { profiles.select(profile) }
+            if isEditing { editingProfile = profile } else { profiles.select(profile); onChosen?() }
             return
         }
         pinPrompt = PINPrompt(
@@ -93,7 +96,7 @@ struct ProfilePickerView: View {
             subtitle: isEditing ? "Enter this profile's PIN to edit it." : "Enter this profile's PIN.",
             verify: { profiles.verify($0, for: profile) }
         ) {
-            if isEditing { editingProfile = profile } else { profiles.select(profile) }
+            if isEditing { editingProfile = profile } else { profiles.select(profile); onChosen?() }
         }
     }
 

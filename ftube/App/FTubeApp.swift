@@ -18,6 +18,7 @@ struct FTubeApp: App {
                 .environmentObject(screenTime)
                 .environmentObject(coordinator)
                 .environmentObject(torrentQueue)
+                .environment(\.torrentQueue, torrentQueue)
                 .preferredColorScheme(.dark)
         }
     }

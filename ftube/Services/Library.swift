@@ -214,7 +214,9 @@ final class Library: ObservableObject {
         history = []
         if let profileID {
             resumePositions = [:]
+            watchedDates = [:]
             defaults.set(resumePositions, forKey: Self.resumeKey(profileID))
+            defaults.removeObject(forKey: Self.watchedDatesKey(profileID))
         }
         persistHistory()
     }
@@ -256,6 +258,13 @@ final class Library: ObservableObject {
         history.removeAll { $0.id == video.id }
         resumePositions.removeValue(forKey: video.id)
         watchedDates.removeValue(forKey: video.id)
+        // Older builds keyed torrent resume points by filename rather than item id; sweep any
+        // left under this torrent's hash so nothing survives an erase.
+        if let hash = video.torrent?.infoHash {
+            for key in resumePositions.keys where key.hasPrefix("torrent:\(hash):") {
+                resumePositions.removeValue(forKey: key)
+            }
+        }
         saved.removeAll { $0.id == video.id }
 
         defaults.set(resumePositions, forKey: Self.resumeKey(profileID))

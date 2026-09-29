@@ -21,6 +21,10 @@ struct HistoryView: View {
             titleVisibility: .visible
         ) {
             Button("Clear \(library.history.count) Videos", role: .destructive) {
+                // Torrents go from the server too, except ones kept as favourites.
+                let saved = Set(library.saved.compactMap { $0.torrent?.infoHash })
+                let hashes = Set(library.torrentHistory.compactMap { $0.torrent?.infoHash })
+                for hash in hashes.subtracting(saved) { coordinator.dropTorrentOnServer?(hash) }
                 library.clearHistory()
             }
             Button("Cancel", role: .cancel) {}

@@ -436,6 +436,16 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
     func update(queued: [QueuedTorrent], recents: [String], videos: [Video],
                 releases: [TorrentRelease], showsScopeBar: Bool, isSearching: Bool,
                 status: String?) {
+        // A download's status changes every couple of seconds. Reloading the whole collection
+        // for that reset focus mid-navigation, so when only queue *content* changed, the
+        // visible queue rows are refreshed in place instead.
+        let structural = queued.map(\.id) != self.queued.map(\.id)
+            || recents != self.recents
+            || videos.map(\.id) != self.videos.map(\.id)
+            || releases.map(\.id) != self.releases.map(\.id)
+            || showsScopeBar != self.showsScopeBar
+            || isSearching != self.isSearching
+
         self.isSearching = isSearching
         self.queued = queued
         self.recents = recents
@@ -444,7 +454,20 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         self.showsScopeBar = showsScopeBar
         let empty = queued.isEmpty && recents.isEmpty && videos.isEmpty && releases.isEmpty
         statusLabel.text = empty ? status : nil
-        collectionView.reloadData()
+
+        if structural {
+            collectionView.reloadData()
+        } else {
+            refreshVisibleQueueRows()
+        }
+    }
+
+    private func refreshVisibleQueueRows() {
+        for indexPath in collectionView.indexPathsForVisibleItems
+        where indexPath.section == Kind.queue.rawValue && indexPath.item < queued.count {
+            (collectionView.cellForItem(at: indexPath) as? QueuedTorrentCell)?
+                .configure(item: queued[indexPath.item])
+        }
     }
 
     // MARK: - Layout

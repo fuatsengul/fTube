@@ -21,14 +21,16 @@ final class PlaybackCoordinator: ObservableObject {
         var isError = false
     }
 
-    func showRemoteStatus(_ message: String, isError: Bool = false) {
-        remoteStatus = RemoteStatus(message: message, isError: isError)
-        if isError {
-            // Errors linger long enough to read from the sofa, then clear themselves.
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 6_000_000_000)
-                if remoteStatus?.message == message { remoteStatus = nil }
-            }
+    /// Shows a toast. Pass `sticky` for progress that the caller will clear itself; anything
+    /// else clears on a timer — an informational toast used to stay up indefinitely.
+    func showRemoteStatus(_ message: String, isError: Bool = false, sticky: Bool = false) {
+        let status = RemoteStatus(message: message, isError: isError)
+        remoteStatus = status
+        guard !sticky else { return }
+        Task { @MainActor in
+            // Errors linger long enough to read from the sofa.
+            try? await Task.sleep(nanoseconds: isError ? 6_000_000_000 : 3_000_000_000)
+            if remoteStatus?.id == status.id { remoteStatus = nil }
         }
     }
 
@@ -41,6 +43,10 @@ final class PlaybackCoordinator: ObservableObject {
             session = PlaybackSession(video: video, startAt: startAt)
         }
     }
+
+    /// Removes a torrent and its cache from the server. Set by RootTabView, which has the
+    /// settings; used by erase, so a forgotten item leaves nothing on the server either.
+    var dropTorrentOnServer: ((String) -> Void)?
 
     /// A library item awaiting its torrent being re-added before it can play.
     @Published var torrentToResolve: Video?
@@ -68,7 +74,9 @@ struct RootTabView: View {
     @EnvironmentObject private var profiles: ProfileStore
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @ObservedObject private var remote = RemoteServer.shared
-    @EnvironmentObject private var queue: TorrentQueue
+    /// Non-observing: this view only enqueues, and observing re-evaluated the entire tab view
+    /// every time a download's progress ticked.
+    @Environment(\.torrentQueue) private var queue
     @Environment(\.scenePhase) private var scenePhase
 
     private var isChild: Bool { profiles.current?.isChild ?? false }
@@ -84,9 +92,11 @@ struct RootTabView: View {
         // while it has focus — so the in-view category menus (CategoryLayout) start clear of the
         // rail and the two never fight for the same space.
         TabView(selection: $selection) {
-            // Selecting the name goes straight to "Who's watching?" — no intermediate screen.
+            // The picker itself, inline. Signing out when this tab was selected meant merely
+            // moving focus past it in the sidebar kicked you out — tvOS selects tabs on focus.
+            // Nothing changes now until a profile is actually chosen.
             Tab(profiles.current?.name ?? "Profile", systemImage: "person.crop.circle", value: Self.profileTab) {
-                Color.clear
+                ProfilePickerView(onChosen: { selection = "home" })
             }
 
             Tab("Home", systemImage: "house.fill", value: "home") {
@@ -120,12 +130,6 @@ struct RootTabView: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
-        // The profile entry behaves as a button: landing on it returns to the picker.
-        .onChange(of: selection) { _, new in
-            guard new == Self.profileTab else { return }
-            selection = "home"          // so we're back on Home next time in
-            profiles.signOut()
-        }
         // Only the screen-time pill stays pinned; the profile lives in the sidebar.
         .overlay(alignment: .topTrailing) {
             VStack(alignment: .trailing, spacing: 12) {
@@ -179,6 +183,10 @@ struct RootTabView: View {
                 coordinator.play(Video(id: id, title: "Autoplay Test", author: "", authorID: "", lengthSeconds: 0))
             }
             syncRemoteServer()
+            coordinator.dropTorrentOnServer = { hash in
+                guard let api = TorrServerAPI(urlString: settings.torrServerURL) else { return }
+                Task.detached { await api.remove(hash: hash) }
+            }
         }
         // A kids profile must never be remote-controllable: a link pushed from a phone would
         // otherwise sail straight past the approved-channel allowlist.
@@ -256,7 +264,7 @@ struct RootTabView: View {
             coordinator.showRemoteStatus("Torrent streaming isn't set up in Options.", isError: true)
             return
         }
-        coordinator.showRemoteStatus("Opening \(video.title)…")
+        coordinator.showRemoteStatus("Opening \(video.title)…", sticky: true)
         defer { if coordinator.remoteStatus?.isError == false { coordinator.remoteStatus = nil } }
         do {
             let torrent = try await api.openTorrent(magnet: ref.magnet)
@@ -285,6 +293,6 @@ struct RootTabView: View {
             coordinator.showRemoteStatus("Torrent streaming isn't set up in Options.", isError: true)
             return
         }
-        queue.enqueue(magnet: magnet, api: api)
+        queue?.enqueue(magnet: magnet, api: api)
     }
 }

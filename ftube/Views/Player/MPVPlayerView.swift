@@ -100,6 +100,9 @@ struct MPVPlayerScreen: View {
     var statusLine: String?
     /// Subtitle languages to prefer, most-wanted first (ISO 639-1).
     var preferredSubtitleLanguages: [String] = []
+    /// A subtitle file to load as soon as playback starts — the one remembered for this item.
+    /// May arrive after the file opens if it had to be re-fetched.
+    var externalSubtitle: URL?
     /// Set to enable searching OpenSubtitles from the subtitles popup.
     var subtitleSearch: SubtitleSearchContext?
     var openSubtitles: OpenSubtitlesAPI?
@@ -152,6 +155,7 @@ struct MPVPlayerScreen: View {
     @State private var currentEmbeddedSub: Int?
     /// Subtitle timing offset, in seconds. Release subs are often cut for a different version.
     @State private var subtitleDelay: Double = 0
+    @State private var fileLoaded = false
     @State private var subtitleResults: [SubtitleResult] = []
     @State private var isSearchingSubtitles = false
     @State private var subtitleSearchError: String?
@@ -184,6 +188,7 @@ struct MPVPlayerScreen: View {
          audioTracks: [AudioTrack] = [],
          sponsorSegments: [SponsorSegment] = [],
          anonymousNowPlaying: Bool = false,
+         externalSubtitle: URL? = nil,
          statusLine: String? = nil,
          preferredSubtitleLanguages: [String] = [],
          subtitleSearch: SubtitleSearchContext? = nil,
@@ -201,6 +206,7 @@ struct MPVPlayerScreen: View {
         self.audioTracks = audioTracks
         self.sponsorSegments = sponsorSegments
         self.anonymousNowPlaying = anonymousNowPlaying
+        self.externalSubtitle = externalSubtitle
         self.statusLine = statusLine
         self.preferredSubtitleLanguages = preferredSubtitleLanguages
         self.subtitleSearch = subtitleSearch
@@ -294,6 +300,8 @@ struct MPVPlayerScreen: View {
             scheduleHide()
             startNowPlaying()
         }
+        // A remembered subtitle that had to be re-fetched arrives after the file opens.
+        .onChange(of: externalSubtitle) { _, _ in applyExternalSubtitle() }
         .onDisappear {
             NowPlaying.shared.end()
             // Remember where we stopped so the video can be resumed.
@@ -958,7 +966,9 @@ struct MPVPlayerScreen: View {
         embeddedTracks = holder.controller?.tracks() ?? []
         currentEmbeddedAudio = embeddedAudio.first(where: \.isSelected)?.id
         currentEmbeddedSub = embeddedSubs.first(where: \.isSelected)?.id
-        autoSelectSubtitleLanguage()
+        fileLoaded = true
+        // A subtitle chosen for this item before wins over picking one by language.
+        if !applyExternalSubtitle() { autoSelectSubtitleLanguage() }
         if !embeddedTracks.isEmpty {
             FTLog("mpv: \(embeddedAudio.count) audio, \(embeddedSubs.count) subtitle track(s) in file")
         }
@@ -977,6 +987,16 @@ struct MPVPlayerScreen: View {
                 return
             }
         }
+    }
+
+    /// Loads the remembered subtitle, if there is one and nothing else was chosen.
+    @discardableResult
+    private func applyExternalSubtitle() -> Bool {
+        guard fileLoaded, let externalSubtitle, currentCaption == "off" else { return false }
+        currentEmbeddedSub = nil
+        currentCaption = "remembered"
+        holder.controller?.addSubtitle(externalSubtitle)
+        return true
     }
 
     /// `loadfile` drops external subtitles, so re-attach the chosen one after a reload.

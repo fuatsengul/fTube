@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import SwiftUI
 
 /// One torrent being prepared in the background.
 struct QueuedTorrent: Identifiable, Equatable {
@@ -214,5 +215,23 @@ final class TorrentQueue: ObservableObject {
     private func update(_ id: UUID, _ change: (inout QueuedTorrent) -> Void) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         change(&items[index])
+    }
+}
+
+// MARK: - Non-observing access
+
+/// Hands the queue to views that only *act* on it, without subscribing to its changes.
+///
+/// `@EnvironmentObject` always observes, and the queue republishes every couple of seconds
+/// while anything downloads — so a view that merely enqueues was being re-evaluated at that
+/// rate. For RootTabView that meant the whole tab view.
+private struct TorrentQueueKey: EnvironmentKey {
+    static let defaultValue: TorrentQueue? = nil
+}
+
+extension EnvironmentValues {
+    var torrentQueue: TorrentQueue? {
+        get { self[TorrentQueueKey.self] }
+        set { self[TorrentQueueKey.self] = newValue }
     }
 }

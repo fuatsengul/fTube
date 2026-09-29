@@ -73,7 +73,15 @@ struct VideoActionsProvider {
                 title: "Remove from History",
                 systemImage: "trash",
                 isDestructive: true
-            ) { library.erase(video) })
+            ) {
+                library.erase(video)
+                // The server copy is the last trace; the cache goes with it (RemoveCacheOnDrop).
+                if let hash = video.torrent?.infoHash, !library.history.contains(where: {
+                    $0.torrent?.infoHash == hash
+                }) {
+                    coordinator.dropTorrentOnServer?(hash)
+                }
+            })
         }
 
         // Hiding
