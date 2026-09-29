@@ -8,6 +8,9 @@ final class SearchResultsModel: ObservableObject {
     /// Torrent releases for the same query, shown in their own section.
     @Published var releases: [TorrentRelease] = []
     @Published var recents: [String] = []
+    /// The last query written to history, so browsing the results doesn't rewrite it on
+    /// every focus move.
+    var lastCommitted = ""
     /// Which sources the viewer has chosen to search. Published so changing it can re-run the
     /// current query rather than only filtering what's already on screen.
     @Published var scope: SearchScope = .all
@@ -61,6 +64,8 @@ struct TVSearchContainer: UIViewControllerRepresentable {
     /// Long-press menu for a result, from the shared VideoActionsProvider.
     let menuProvider: (Video) -> UIMenu?
     let onSelectRelease: (TorrentRelease) -> Void
+    /// Focus moved into the results — the point a query counts as committed.
+    let onResultsFocused: () -> Void
     let onSelectRecent: (String) -> Void
     let onRemoveRecent: (String) -> Void
     let isPlayable: (TorrentRelease) -> Bool
@@ -100,6 +105,7 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         // Stepping into the results puts the keyboard away so the grid gets the full window;
         // it comes back when focus returns to the search bar.
         results.onResultsFocused = { [weak searchController] in
+            onResultsFocused()
             searchController?.searchBar.resignFirstResponder()
         }
 

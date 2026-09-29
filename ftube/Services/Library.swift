@@ -75,7 +75,11 @@ final class Library: ObservableObject {
         blockedVideoIDs = Set(defaults.stringArray(forKey: Self.blockedVideosKey(id)) ?? [])
         let stamps = defaults.dictionary(forKey: Self.watchedDatesKey(id)) as? [String: Double] ?? [:]
         watchedDates = stamps.mapValues { Date(timeIntervalSince1970: $0) }
-        searchHistory = defaults.stringArray(forKey: Self.searchHistoryKey(id)) ?? []
+        let storedSearches = defaults.stringArray(forKey: Self.searchHistoryKey(id)) ?? []
+        searchHistory = Self.collapsingPrefixes(storedSearches)
+        if searchHistory != storedSearches {
+            defaults.set(searchHistory, forKey: Self.searchHistoryKey(id))
+        }
     }
 
     // MARK: - Resume ("continue where you left off")
@@ -288,13 +292,32 @@ final class Library: ObservableObject {
     func recordSearch(_ term: String) {
         let trimmed = term.trimmingCharacters(in: .whitespaces)
         guard let profileID, trimmed.count >= 2 else { return }
-        // Case-insensitive de-dupe, so repeating a search promotes it rather than listing twice.
-        searchHistory.removeAll { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+        // Drop entries this one extends ("mr", "mr nob" when "mr nobody" arrives) as well as
+        // exact repeats, so refining a query replaces it rather than piling up beside it.
+        searchHistory.removeAll { Self.isPrefix($0, of: trimmed) }
         searchHistory.insert(trimmed, at: 0)
         if searchHistory.count > maxSearchHistory {
             searchHistory = Array(searchHistory.prefix(maxSearchHistory))
         }
         defaults.set(searchHistory, forKey: Self.searchHistoryKey(profileID))
+    }
+
+    /// Case-insensitive, whitespace-trimmed prefix test (an exact match counts).
+    private static func isPrefix(_ short: String, of long: String) -> Bool {
+        let a = short.trimmingCharacters(in: .whitespaces).lowercased()
+        let b = long.lowercased()
+        return !a.isEmpty && b.hasPrefix(a)
+    }
+
+    /// Removes entries that are merely a prefix of another — cleans up history recorded by
+    /// builds that saved every intermediate keystroke.
+    private static func collapsingPrefixes(_ terms: [String]) -> [String] {
+        terms.filter { term in
+            !terms.contains { other in
+                other.count > term.trimmingCharacters(in: .whitespaces).count
+                    && isPrefix(term, of: other)
+            }
+        }
     }
 
     func removeSearch(_ term: String) {

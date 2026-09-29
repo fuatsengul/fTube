@@ -37,14 +37,15 @@ struct SearchView: View {
             model: model,
             placeholder: searchesTorrents ? "Search videos and torrents" : "Search videos",
             onQueryChanged: scheduleSearch,
-            onSelect: { coordinator.play($0) },
+            onSelect: { commit(); coordinator.play($0) },
             watchedFractions: watchedFractions,
             emptyMessage: emptyMessage,
             menuProvider: { video in
                 VideoActionsProvider(library: library, profiles: profiles, coordinator: coordinator)
                     .menu(for: video)
             },
-            onSelectRelease: enqueue,
+            onSelectRelease: { commit(); enqueue($0) },
+            onResultsFocused: commit,
             onSelectRecent: { term in
                 model.searchTask?.cancel()
                 model.query = term
@@ -147,11 +148,19 @@ struct SearchView: View {
             }
         }
 
-        // Only remembered once something came back, so a half-typed word isn't kept.
-        if !model.videos.isEmpty || !model.releases.isEmpty {
-            library.recordSearch(text)
-            model.recents = library.searchHistory
-        }
+        // Not recorded here: this runs after every pause in typing, so it would save each
+        // intermediate keystroke. A query is remembered when it's committed to — see commit().
+    }
+
+    /// Remembers the current query once the viewer acts on it: moving into the results, or
+    /// choosing something from them.
+    private func commit() {
+        let text = model.query.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty, text != model.lastCommitted,
+              !model.videos.isEmpty || !model.releases.isEmpty else { return }
+        model.lastCommitted = text
+        library.recordSearch(text)
+        model.recents = library.searchHistory
     }
 
     @MainActor
