@@ -416,6 +416,7 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         super.viewDidLoad()
         collectionView.backgroundColor = .clear
         collectionView.remembersLastFocusedIndexPath = true
+        collectionView.setCollectionViewLayout(makeInstanceLayout(), animated: false)
         collectionView.register(VideoCell.self, forCellWithReuseIdentifier: VideoCell.reuseID)
         collectionView.register(ReleaseCell.self, forCellWithReuseIdentifier: ReleaseCell.reuseID)
         collectionView.register(RecentSearchCell.self, forCellWithReuseIdentifier: RecentSearchCell.reuseID)
@@ -474,15 +475,44 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
 
     private static func makeLayout() -> UICollectionViewCompositionalLayout {
         UICollectionViewCompositionalLayout { index, environment in
-            guard let kind = Kind(rawValue: index) else { return nil }
-            switch kind {
-            case .queue:    return listSection(height: 74)
-            case .scope:    return scopeSection()
-            case .recents:  return listSection(height: 74)
-            case .videos:   return gridSection(environment: environment)
-            case .releases: return listSection(height: 150)
-            }
+            section(for: Kind(rawValue: index), isEmpty: false, environment: environment)
         }
+    }
+
+    /// The layout that's actually used, installed once the controller exists so it can see
+    /// which sections are empty. An empty section otherwise still reserves its heading and
+    /// insets — a hundred-odd points of blank space per section above the results.
+    private func makeInstanceLayout() -> UICollectionViewCompositionalLayout {
+        UICollectionViewCompositionalLayout { [weak self] index, environment in
+            guard let self else { return nil }
+            let count = self.collectionView(self.collectionView, numberOfItemsInSection: index)
+            return Self.section(for: Kind(rawValue: index), isEmpty: count == 0,
+                                environment: environment)
+        }
+    }
+
+    private static func section(for kind: Kind?, isEmpty: Bool,
+                                environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection? {
+        guard let kind else { return nil }
+        if isEmpty { return collapsedSection() }
+        switch kind {
+        case .queue:    return listSection(height: 74)
+        case .scope:    return scopeSection()
+        case .recents:  return listSection(height: 74)
+        case .videos:   return gridSection(environment: environment)
+        case .releases: return listSection(height: 150)
+        }
+    }
+
+    /// Zero height: no heading, no insets.
+    private static func collapsedSection() -> NSCollectionLayoutSection {
+        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
+                                          heightDimension: .absolute(1))
+        let group = NSCollectionLayoutGroup.vertical(layoutSize: size,
+                                                     subitems: [NSCollectionLayoutItem(layoutSize: size)])
+        let section = NSCollectionLayoutSection(group: group)
+        section.contentInsets = .zero
+        return section
     }
 
     private static func header() -> NSCollectionLayoutBoundarySupplementaryItem {

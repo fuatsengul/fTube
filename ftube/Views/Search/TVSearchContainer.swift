@@ -143,8 +143,10 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         context.coordinator.results?.watchedFractions = watchedFractions
         context.coordinator.results?.videoMenu = menuProvider
         context.coordinator.results?.isPlayable = isPlayable
+        // Recent searches are for an empty box. Once there's a query they'd only push the
+        // results further down, so they give way to them.
         context.coordinator.results?.update(queued: queued,
-                                            recents: model.recents,
+                                            recents: model.query.isEmpty ? model.recents : [],
                                             videos: model.videos,
                                             releases: model.releases,
                                             showsScopeBar: showsScopeBar,
