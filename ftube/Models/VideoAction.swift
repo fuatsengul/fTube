@@ -38,8 +38,12 @@ struct VideoActionsProvider {
             systemImage: saved ? "bookmark.slash" : "bookmark"
         ) { library.toggleSaved(video) })
 
-        // Channel actions are meaningless for a torrent, and following one would be nonsense.
-        guard !video.isTorrent, !video.authorID.isEmpty else { return actions }
+        // Channel actions are meaningless for a torrent, and following one would be nonsense —
+        // but forgetting it matters every bit as much.
+        guard !video.isTorrent, !video.authorID.isEmpty else {
+            if let erase = eraseAction(for: video) { actions.append(erase) }
+            return actions
+        }
 
         // Channel
         actions.append(VideoAction(
@@ -65,24 +69,7 @@ struct VideoActionsProvider {
             if approved { profiles.removeApproved(channel) } else { profiles.approve(channel: channel) }
         })
 
-        // Forgetting: history entry, resume point, watch date, and any bound subtitle. For a
-        // torrent the server copy goes too, which is the last place a trace would remain.
-        if library.history.contains(where: { $0.id == video.id }) || library.isSaved(video) {
-            actions.append(VideoAction(
-                id: "erase",
-                title: "Remove from History",
-                systemImage: "trash",
-                isDestructive: true
-            ) {
-                library.erase(video)
-                // The server copy is the last trace; the cache goes with it (RemoveCacheOnDrop).
-                if let hash = video.torrent?.infoHash, !library.history.contains(where: {
-                    $0.torrent?.infoHash == hash
-                }) {
-                    coordinator.dropTorrentOnServer?(hash)
-                }
-            })
-        }
+        if let erase = eraseAction(for: video) { actions.append(erase) }
 
         // Hiding
         actions.append(VideoAction(
@@ -100,6 +87,28 @@ struct VideoActionsProvider {
         ) { library.blockChannel(channel) })
 
         return actions
+    }
+
+    /// Forgetting: history entry, resume point, watch date, and any bound subtitle. For a
+    /// torrent the server copy goes too, which is the last place a trace would remain.
+    private func eraseAction(for video: Video) -> VideoAction? {
+        guard library.history.contains(where: { $0.id == video.id }) || library.isSaved(video) else {
+            return nil
+        }
+        return VideoAction(
+            id: "erase",
+            title: "Remove from History",
+            systemImage: "trash",
+            isDestructive: true
+        ) {
+            library.erase(video)
+            // The server copy is the last trace; the cache goes with it (RemoveCacheOnDrop).
+            if let hash = video.torrent?.infoHash, !library.history.contains(where: {
+                $0.torrent?.infoHash == hash
+            }) {
+                coordinator.dropTorrentOnServer?(hash)
+            }
+        }
     }
 
     /// The same actions as a UIKit menu, for the collection-view cells in Search.
