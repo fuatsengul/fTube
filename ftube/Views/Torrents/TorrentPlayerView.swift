@@ -15,6 +15,9 @@ struct TorrentPlayback: Identifiable {
     var fileIndex: Int = 0
     /// Carried through when replaying, so a remembered subtitle can be reused.
     var subtitleFileID: Int?
+    /// Pushed with the web page's incognito switch on: nothing is recorded, and the torrent
+    /// and any subtitle fetched for it are deleted once playback ends.
+    var incognito = false
 
     /// The library's representation of this item.
     var libraryRef: TorrentRef {
@@ -71,10 +74,12 @@ struct TorrentPlayerView: View {
     @StateObject private var stats = TorrentStatsMonitor()
     /// The subtitle chosen last time for this file, resolved from the local cache or re-fetched.
     @State private var rememberedSubtitle: URL?
+    /// Subtitles downloaded during an incognito watch, deleted when it ends.
+    @State private var privateSubtitleIDs: [Int] = []
     @Environment(\.dismiss) private var dismiss
 
     /// Resume is keyed by torrent hash + file, since these have no video id.
-    /// Must be the library item's id: Continue Watching, progress bars and erase all look the
+    /// Must be the library item's id: resuming, progress bars and erase all look the
     /// position up by that. Keying it by filename left torrents out of all three.
     private var resumeKey: String { playback.libraryRef.itemID }
 
@@ -101,11 +106,16 @@ struct TorrentPlayerView: View {
             ),
             openSubtitles: OpenSubtitlesAPI(settings: settings),
             onSubtitleChosen: { fileID, language in
+                guard !playback.incognito else {
+                    privateSubtitleIDs.append(fileID)
+                    return
+                }
                 library.rememberSubtitle(fileID: fileID, language: language,
                                          for: Video.forTorrent(playback.libraryRef,
                                                                title: playback.title))
             },
             onProgress: { seconds, total in
+                guard !playback.incognito else { return }
                 library.saveResume(videoID: resumeKey, seconds: seconds, duration: total)
             },
             onExit: {
@@ -121,6 +131,7 @@ struct TorrentPlayerView: View {
             if let api = TorrServerAPI(urlString: playback.serverURL) {
                 stats.start(api: api, hash: playback.hash)
             }
+            guard !playback.incognito else { return }
             // Torrent watches join the same history as YouTube ones.
             let item = Video.forTorrent(playback.libraryRef, title: playback.title)
             library.recordWatch(item)
@@ -131,8 +142,23 @@ struct TorrentPlayerView: View {
                 library.setArtwork(art, for: item.id)
             }
         }
-        .onDisappear { stats.stop() }
+        .onDisappear {
+            stats.stop()
+            if playback.incognito { cleanUpPrivateWatch() }
+        }
         .task { await resolveRememberedSubtitle() }
+    }
+
+    /// An incognito watch leaves nothing behind: its subtitles are deleted, and the torrent is
+    /// dropped from the server (its cache goes with it) — unless the same release is also in
+    /// history or Saved from an ordinary watch, which still needs it.
+    private func cleanUpPrivateWatch() {
+        for fileID in privateSubtitleIDs { Library.removeSubtitleFile(fileID) }
+        privateSubtitleIDs = []
+        let hash = playback.hash
+        let kept = (library.history + library.saved).contains { $0.torrent?.infoHash == hash }
+        guard !kept, let api = TorrServerAPI(urlString: playback.serverURL) else { return }
+        Task.detached { await api.remove(hash: hash) }
     }
 
     /// Finds the subtitle last used with this file: the cached copy if it's still on disk,

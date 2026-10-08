@@ -5,6 +5,9 @@ import Network
 struct RemotePlayRequest: Identifiable, Equatable {
     let id = UUID()
     let kind: Kind
+    /// Sent with the page's incognito switch on: play it, but record nothing — no history
+    /// entry, resume point, watch date, subtitle or artwork, and no copy left on TorrServer.
+    var incognito = false
 
     enum Kind: Equatable {
         case youtube(videoID: String, startSeconds: Int?)
@@ -242,8 +245,10 @@ final class RemoteServer: ObservableObject {
 
         // Accept either JSON {"url": "..."} or a plain form body, whichever the client sent.
         let raw: String?
+        var incognito = false
         if let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any] {
             raw = (json["url"] as? String) ?? (json["v"] as? String)
+            incognito = json["incognito"] as? Bool ?? false
         } else {
             raw = String(data: request.body, encoding: .utf8)
                 .flatMap { $0.removingPercentEncoding ?? $0 }
@@ -264,10 +269,10 @@ final class RemoteServer: ObservableObject {
                 return
             }
             DispatchQueue.main.async {
-                self.request = RemotePlayRequest(kind: .magnet(magnet))
+                self.request = RemotePlayRequest(kind: .magnet(magnet), incognito: incognito)
             }
             FTLog("remote: magnet accepted")
-            sendJSON(["ok": true, "kind": "magnet"], on: connection)
+            sendJSON(["ok": true, "kind": "magnet", "incognito": incognito], on: connection)
             return
         }
 
@@ -279,10 +284,13 @@ final class RemoteServer: ObservableObject {
 
         let start = YouTubeLink.startSeconds(from: raw)
         DispatchQueue.main.async {
-            self.request = RemotePlayRequest(kind: .youtube(videoID: videoID, startSeconds: start))
+            self.request = RemotePlayRequest(kind: .youtube(videoID: videoID, startSeconds: start),
+                                             incognito: incognito)
         }
-        FTLog("remote: play \(videoID)")
-        sendJSON(["ok": true, "kind": "youtube", "videoId": videoID], on: connection)
+        // Not even the device log gets the id of a private watch.
+        FTLog(incognito ? "remote: play (incognito)" : "remote: play \(videoID)")
+        sendJSON(["ok": true, "kind": "youtube", "videoId": videoID, "incognito": incognito],
+                 on: connection)
     }
 
     // MARK: - Responses

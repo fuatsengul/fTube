@@ -118,11 +118,6 @@ final class Library: ObservableObject {
         return min(max(seconds / Double(video.lengthSeconds), 0), 1)
     }
 
-    /// Partially-watched videos, most recent first — the "Continue Watching" row.
-    var continueWatching: [Video] {
-        history.filter { resumePosition(for: $0.id) != nil }
-    }
-
     // MARK: - Following
 
     func isFollowing(channelID: String) -> Bool {
@@ -204,17 +199,13 @@ final class Library: ObservableObject {
         persistHistory()
     }
 
-    /// Forget one watch: the history entry and the position it was left at, so it doesn't
-    /// reappear under "Continue Watching" or resume half-way if it's ever watched again.
-    func removeFromHistory(_ video: Video) {
-        guard profileID != nil else { return }
-        history.removeAll { $0.id == video.id }
-        clearResume(videoID: video.id)
-        persistHistory()
-    }
-
     /// Wipes history *and* every saved playback position — "clear" should leave nothing behind.
     func clearHistory() {
+        let savedIDs = Set(saved.map(\.id))
+        for video in history where !savedIDs.contains(video.id) {
+            if let fileID = video.torrent?.subtitleFileID { Self.removeSubtitleFile(fileID) }
+            if let thumbnail = video.thumbnailURL { ThumbnailStore.shared.forget(thumbnail) }
+        }
         history = []
         if let profileID {
             resumePositions = [:]
@@ -270,6 +261,12 @@ final class Library: ObservableObject {
             }
         }
         saved.removeAll { $0.id == video.id }
+        // Other watches keep the suggestions they came with, and the erased video is usually
+        // among them — it was most likely picked from one. Left there it would keep showing up
+        // under "Because You Watched" and in recommendations.
+        for index in history.indices where history[index].related.contains(where: { $0.id == video.id }) {
+            history[index].related.removeAll { $0.id == video.id }
+        }
 
         defaults.set(resumePositions, forKey: Self.resumeKey(profileID))
         defaults.set(watchedDates.mapValues(\.timeIntervalSince1970),
@@ -277,12 +274,16 @@ final class Library: ObservableObject {
         if let savedKey { persist(saved.map { $0.strippingRelated }, key: savedKey) }
         persistHistory()
 
-        // The cached subtitle file is the other thing on disk with a link to this.
-        if let fileID = video.torrent?.subtitleFileID {
-            let path = FileManager.default.temporaryDirectory
-                .appendingPathComponent("ftube-sub-\(fileID).srt")
-            try? FileManager.default.removeItem(at: path)
-        }
+        // The cached subtitle file and artwork are the other things on disk with a link to this.
+        if let fileID = video.torrent?.subtitleFileID { Self.removeSubtitleFile(fileID) }
+        if let thumbnail = video.thumbnailURL { ThumbnailStore.shared.forget(thumbnail) }
+    }
+
+    /// Deletes a downloaded subtitle from the temporary directory.
+    static func removeSubtitleFile(_ fileID: Int) {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ftube-sub-\(fileID).srt")
+        try? FileManager.default.removeItem(at: path)
     }
 
     // MARK: - Search history

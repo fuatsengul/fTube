@@ -81,6 +81,13 @@ final class ThumbnailStore {
         }
     }
 
+    /// Drops an image from memory and from the disk cache, so an erased or private watch
+    /// doesn't leave its artwork behind on the box.
+    func forget(_ url: URL) {
+        cache.removeObject(forKey: url as NSURL)
+        session.configuration.urlCache?.removeCachedResponse(for: URLRequest(url: url))
+    }
+
     /// One retry with a short pause — covers the window just after wake where the first
     /// request fails because networking isn't up yet.
     private func fetch(_ url: URL) async -> UIImage? {

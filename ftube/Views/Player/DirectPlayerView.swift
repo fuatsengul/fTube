@@ -7,6 +7,9 @@ struct DirectPlayerView: View {
     let video: Video
     /// Start time from a pushed link's `?t=` — takes precedence over the saved resume position.
     var startOverride: Double?
+    /// Pushed with the web page's incognito switch on: plays, but leaves nothing in the
+    /// library — no history entry, watch date or resume point.
+    var incognito = false
 
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var library: Library
@@ -47,6 +50,8 @@ struct DirectPlayerView: View {
                         captions: captions,
                         audioTracks: audioTracks,
                         sponsorSegments: sponsorSegments,
+                        // Now Playing reaches every phone in the Home.
+                        anonymousNowPlaying: incognito,
                         onPlaybackTick: { seconds in
                             screenTime.addPlaybackTime(seconds)
                             if screenTime.isExhausted {
@@ -56,12 +61,15 @@ struct DirectPlayerView: View {
                             return false
                         },
                         onProgress: { seconds, total in
+                            guard !incognito else { return }
                             library.saveResume(videoID: video.id, seconds: seconds, duration: total)
                         }
                     ) {
                         dismiss()
                     }
-                    .onAppear { library.recordWatch(detailedVideo) }
+                    .onAppear {
+                        if !incognito { library.recordWatch(detailedVideo) }
+                    }
                 }
             }
         }

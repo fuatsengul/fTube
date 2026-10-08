@@ -18,6 +18,9 @@ struct QueuedTorrent: Identifiable, Equatable {
     var totalBytes: Int64 = 0
     /// True once the whole file has been pulled onto the server.
     var isComplete = false
+    /// Pushed with the web page's incognito switch on; carried to the player so it records
+    /// nothing and drops the torrent from the server afterwards.
+    var incognito = false
 
     var progress: Double {
         guard totalBytes > 0 else { return 0 }
@@ -94,10 +97,15 @@ final class TorrentQueue: ObservableObject {
     var hasItems: Bool { !items.isEmpty }
     var readyCount: Int { items.filter(\.isReady).count }
 
-    func enqueue(magnet: String, api: TorrServerAPI, title: String = "Torrent") {
-        // Pushing the same magnet twice should just surface the existing entry.
-        guard !items.contains(where: { $0.magnet == magnet }) else { return }
-        let item = QueuedTorrent(magnet: magnet, title: title, state: .resolving)
+    func enqueue(magnet: String, api: TorrServerAPI, title: String = "Torrent", incognito: Bool = false) {
+        // Pushing the same magnet twice should just surface the existing entry — though asking
+        // for privacy the second time still counts.
+        if let index = items.firstIndex(where: { $0.magnet == magnet }) {
+            if incognito { items[index].incognito = true }
+            return
+        }
+        var item = QueuedTorrent(magnet: magnet, title: title, state: .resolving)
+        item.incognito = incognito
         items.append(item)
         tasks[item.id] = Task { await prepare(item.id, api: api) }
     }

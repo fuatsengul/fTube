@@ -218,7 +218,7 @@ struct SearchView: View {
         coordinator.playTorrent(TorrentPlayback(
             hash: hash, url: url, title: item.title, fileName: file.name,
             serverURL: settings.torrServerURL, fileSizeBytes: file.lengthBytes,
-            magnet: item.magnet, fileIndex: file.id
+            magnet: item.magnet, fileIndex: file.id, incognito: item.incognito
         ))
         queue.handOff(item.id)
     }

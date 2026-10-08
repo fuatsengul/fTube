@@ -36,6 +36,28 @@ extension RemoteServer {
           cursor: pointer; -webkit-appearance: none;
         }
         button:disabled { opacity: 0.5; }
+        .switch-row {
+          display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+          position: relative; padding: 0.75rem 1rem; border-radius: 0.875rem;
+          border: 1px solid #2c2c2e; background: #1c1c1e; cursor: pointer;
+          -webkit-tap-highlight-color: transparent;
+        }
+        .switch-row small { display: block; color: #8e8e93; font-size: 0.85rem; }
+        .switch-row input { position: absolute; opacity: 0; width: 1px; height: 1px; padding: 0; }
+        .switch {
+          flex: none; position: relative; width: 51px; height: 31px;
+          border-radius: 999px; background: #39393d; transition: background 0.2s;
+        }
+        .switch::after {
+          content: ''; position: absolute; top: 2px; left: 2px;
+          width: 27px; height: 27px; border-radius: 50%; background: #fff;
+          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4); transition: transform 0.2s;
+        }
+        .switch-row input:checked + .switch { background: #5e5ce6; }
+        .switch-row input:checked + .switch::after { transform: translateX(20px); }
+        .switch-row input:focus-visible + .switch { outline: 2px solid #5e5ce6; outline-offset: 2px; }
+        body.incognito button { background: #5e5ce6; }
+        body.incognito input[type=text]:focus { outline-color: #5e5ce6; }
         #status { min-height: 1.5rem; text-align: center; font-size: 0.95rem; }
         .ok { color: #30d158; }
         .err { color: #ff453a; }
@@ -49,6 +71,14 @@ extension RemoteServer {
         <input id="url" type="text" inputmode="url" autocomplete="off"
                autocapitalize="off" spellcheck="false"
                placeholder="YouTube link or magnet:?xt=..." required>
+        <label class="switch-row" for="incognito">
+          <span>
+            Incognito
+            <small>Plays without leaving anything in fTube's history.</small>
+          </span>
+          <input id="incognito" type="checkbox" role="switch">
+          <span class="switch" aria-hidden="true"></span>
+        </label>
         <button type="submit" id="go">Play on Apple TV</button>
       </form>
 
@@ -59,6 +89,19 @@ extension RemoteServer {
         const input = document.getElementById('url');
         const go = document.getElementById('go');
         const status = document.getElementById('status');
+        const incognito = document.getElementById('incognito');
+
+        // Remembered on this phone only, so the switch is where you left it next time.
+        try { incognito.checked = localStorage.getItem('ftube.incognito') === '1'; } catch (e) {}
+        function reflectIncognito() {
+          document.body.classList.toggle('incognito', incognito.checked);
+          go.textContent = incognito.checked ? 'Play privately on Apple TV' : 'Play on Apple TV';
+        }
+        incognito.addEventListener('change', () => {
+          try { localStorage.setItem('ftube.incognito', incognito.checked ? '1' : '0'); } catch (e) {}
+          reflectIncognito();
+        });
+        reflectIncognito();
 
         form.addEventListener('submit', async (event) => {
           event.preventDefault();
@@ -69,13 +112,14 @@ extension RemoteServer {
             const response = await fetch('/play', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ url: input.value })
+              body: JSON.stringify({ url: input.value, incognito: incognito.checked })
             });
             const result = await response.json();
             if (response.ok) {
-              status.textContent = result.kind === 'magnet'
+              const sent = result.kind === 'magnet'
                 ? 'Sent to the TV — it may take a moment to find peers.'
-                : 'Playing ' + result.videoId;
+                : 'Playing ' + result.videoId + '.';
+              status.textContent = result.incognito ? sent + ' Nothing will be saved.' : sent;
               status.className = 'ok';
               input.value = '';
             } else {

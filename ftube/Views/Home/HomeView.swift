@@ -15,7 +15,8 @@ struct HomeSection: CategoryItem {
     enum Group { case main, because, channels }
 
     enum Kind: Hashable {
-        case continueWatching
+        /// Everything watched, most recent first. Half-watched videos carry their progress bar
+        /// and resume where they were left, so they need no separate category of their own.
         case recentlyWatched
         case recommended
         case because(videoID: String)
@@ -80,14 +81,7 @@ struct HomeView: View {
         let isChild = profiles.current?.isChild ?? false
 
         if isChild {
-            let approvedIDs = Set(profiles.approvedChannels.map(\.id))
-            let safeHistory = library.history.filter { approvedIDs.contains($0.authorID) }
-            if safeHistory.contains(where: { library.resumePosition(for: $0.id) != nil }) {
-                built.append(HomeSection(id: "continue", title: "Keep Watching",
-                                         systemImage: "play.circle.fill", group: .main,
-                                         kind: .continueWatching))
-            }
-            if safeHistory.contains(where: { library.resumePosition(for: $0.id) == nil }) {
+            if !kidsHistory.isEmpty {
                 built.append(HomeSection(id: "recent", title: "Watch Again",
                                          systemImage: "clock.arrow.circlepath", group: .main,
                                          kind: .recentlyWatched))
@@ -101,18 +95,15 @@ struct HomeView: View {
             return
         }
 
-        if !library.continueWatching.isEmpty {
-            built.append(HomeSection(id: "continue", title: "Continue Watching",
-                                     systemImage: "play.circle.fill", group: .main,
-                                     kind: .continueWatching))
+        if !library.history.isEmpty {
+            built.append(HomeSection(id: "recent", title: "Recently Watched",
+                                     systemImage: "clock.arrow.circlepath", group: .main,
+                                     kind: .recentlyWatched))
         }
         if !library.youtubeHistory.isEmpty {
             built.append(HomeSection(id: "recommended", title: "Recommended for You",
                                      systemImage: "sparkles", group: .main,
                                      kind: .recommended))
-            built.append(HomeSection(id: "recent", title: "Recently Watched",
-                                     systemImage: "clock.arrow.circlepath", group: .main,
-                                     kind: .recentlyWatched))
         }
         // Titles come straight from history, so these rows list instantly.
         for watched in library.youtubeHistory.prefix(4) {
@@ -145,18 +136,19 @@ struct HomeView: View {
 
         var kept: [String: [Video]] = [:]
         for section in built {
-            // Local lists are derived from the library, so recompute them in place: they stay
-            // correct without the grid ever blanking to a spinner.
+            // Lists the library can produce are recomputed in place: they stay correct — an
+            // erased video drops out of them at once — without the grid blanking to a spinner.
             if let local = localVideos(for: section.kind) {
                 kept[section.id] = local
+                stale.remove(section.id)
             } else if let existing = loaded[section.id] {
                 kept[section.id] = existing
+                // Fetched recommendations depend on history; refreshing them underneath beats
+                // showing a spinner.
+                if historyChanged, section.kind == .recommended { stale.insert(section.id) }
             }
         }
         loaded = kept
-        // Recommendations depend on history, but fetching them takes long enough that swapping
-        // in new ones underneath beats showing a spinner.
-        if historyChanged { stale.insert("recommended") }
         // Forget positions in categories that no longer exist.
         gridFocus.keep(only: Set(built.map(\.id)))
 
@@ -212,11 +204,14 @@ struct HomeView: View {
     /// Videos a category can produce from the local library alone.
     private func localVideos(for kind: HomeSection.Kind) -> [Video]? {
         switch kind {
-        case .continueWatching:
-            return filtered(library.continueWatching)
         case .recentlyWatched:
-            return filtered(library.history.filter { library.resumePosition(for: $0.id) == nil })
-        default:
+            let isChild = profiles.current?.isChild ?? false
+            return filtered(isChild ? kidsHistory : library.history)
+        case let .because(videoID):
+            return storedRelated(to: videoID).map(filtered)
+        case .recommended:
+            return localRecommendations()
+        case .channel:
             return nil
         }
     }
@@ -232,7 +227,7 @@ struct HomeView: View {
 
         let videos: [Video]
         switch section.kind {
-        case .continueWatching, .recentlyWatched:
+        case .recentlyWatched:
             videos = localVideos(for: section.kind) ?? []
         case .recommended:
             videos = await recommendations()
@@ -266,8 +261,6 @@ struct HomeView: View {
     /// bulk of Home's start-up delay.
     private func recommendations() async -> [Video] {
         let recent = Array(library.youtubeHistory.prefix(8))
-        let watchedIDs = Set(library.history.map(\.id))
-
         let lists: [[Video]] = await withTaskGroup(of: (Int, [Video]).self) { group in
             for (index, video) in recent.enumerated() {
                 group.addTask { (index, await self.related(to: video.id, ranked: false)) }
@@ -276,7 +269,24 @@ struct HomeView: View {
             for await (index, videos) in group { results[index] = videos }
             return results
         }
+        return rank(lists)
+    }
 
+    /// Recommendations from the suggestions stored with recent watches — nil if any of them
+    /// has none stored and would need fetching.
+    private func localRecommendations() -> [Video]? {
+        var lists: [[Video]] = []
+        for video in library.youtubeHistory.prefix(8) {
+            guard let stored = storedRelated(to: video.id) else { return nil }
+            lists.append(stored)
+        }
+        return rank(lists)
+    }
+
+    /// Ranks suggestions by how many recent watches put them forward, leaving out anything
+    /// already watched.
+    private func rank(_ lists: [[Video]]) -> [Video] {
+        let watchedIDs = Set(library.history.map(\.id))
         var score: [String: (video: Video, count: Int, order: Int)] = [:]
         for (index, list) in lists.enumerated() {
             for video in list where !watchedIDs.contains(video.id) {
@@ -287,10 +297,10 @@ struct HomeView: View {
                 }
             }
         }
-        let ranked = score.values
+        let ordered = score.values
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.order < $1.order }
             .map(\.video)
-        return filtered(ranked)
+        return filtered(ordered)
     }
 
     /// Related videos for one watch — from what history already stores, else fetched.
@@ -298,12 +308,27 @@ struct HomeView: View {
         // Defence in depth: a torrent id must never reach the Invidious API, which would tell
         // the YouTube side what's being watched here.
         guard !videoID.hasPrefix("torrent:") else { return [] }
-        if let stored = library.history.first(where: { $0.id == videoID })?.related, !stored.isEmpty {
+        if let stored = storedRelated(to: videoID) {
             return ranked ? filtered(stored) : stored
         }
         guard let api = settings.api,
               let details = try? await api.videoDetails(id: videoID) else { return [] }
         return ranked ? filtered(details.video.related) : details.video.related
+    }
+
+    /// A kids profile's history, limited to channels still approved — one a parent has since
+    /// removed shouldn't keep offering its videos.
+    private var kidsHistory: [Video] {
+        let approvedIDs = Set(profiles.approvedChannels.map(\.id))
+        return library.history.filter { approvedIDs.contains($0.authorID) }
+    }
+
+    /// The suggestions saved with a watch, if it has any.
+    private func storedRelated(to videoID: String) -> [Video]? {
+        guard !videoID.hasPrefix("torrent:"),
+              let stored = library.history.first(where: { $0.id == videoID })?.related,
+              !stored.isEmpty else { return nil }
+        return stored
     }
 
     private func filtered(_ videos: [Video]) -> [Video] {

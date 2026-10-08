@@ -34,13 +34,13 @@ final class PlaybackCoordinator: ObservableObject {
         }
     }
 
-    func play(_ video: Video, startAt: Double? = nil) {
+    func play(_ video: Video, startAt: Double? = nil, incognito: Bool = false) {
         // A torrent-backed item can't be opened synchronously: TorrServer may have dropped it,
         // so the magnet has to be re-added and its metadata fetched first.
         if video.isTorrent {
             torrentToResolve = video
         } else {
-            session = PlaybackSession(video: video, startAt: startAt)
+            session = PlaybackSession(video: video, startAt: startAt, incognito: incognito)
         }
     }
 
@@ -65,6 +65,8 @@ struct PlaybackSession: Identifiable {
     let video: Video
     /// Only set for links pushed with a timestamp; otherwise the saved resume position wins.
     var startAt: Double?
+    /// Pushed with the web page's incognito switch on: nothing is recorded.
+    var incognito = false
 }
 
 /// Swiftfin-style top tab bar. Adults get the full set; kids profiles get a reduced set with
@@ -161,7 +163,8 @@ struct RootTabView: View {
         }
         .animation(.easeOut(duration: 0.2), value: coordinator.remoteStatus)
         .fullScreenCover(item: $coordinator.session) { session in
-            DirectPlayerView(video: session.video, startOverride: session.startAt)
+            DirectPlayerView(video: session.video, startOverride: session.startAt,
+                             incognito: session.incognito)
                 .ignoresSafeArea()
         }
         .fullScreenCover(item: $coordinator.torrent) { playback in
@@ -227,28 +230,28 @@ struct RootTabView: View {
     private func playRemote(_ request: RemotePlayRequest) async {
         switch request.kind {
         case let .youtube(videoID, startSeconds):
-            await playRemoteVideo(videoID, startSeconds: startSeconds)
+            await playRemoteVideo(videoID, startSeconds: startSeconds, incognito: request.incognito)
         case let .magnet(magnet):
-            await playRemoteMagnet(magnet)
+            await playRemoteMagnet(magnet, incognito: request.incognito)
         }
     }
 
     /// The id alone is enough to start, but fetching details first means the player, history
     /// and Now Playing get a proper title.
-    private func playRemoteVideo(_ videoID: String, startSeconds: Int?) async {
+    private func playRemoteVideo(_ videoID: String, startSeconds: Int?, incognito: Bool) async {
         let start = startSeconds.map(Double.init)
         let placeholder = Video(id: videoID, title: "Loading…",
                                 author: "", authorID: "", lengthSeconds: 0)
         guard let api = settings.api else {
-            coordinator.play(placeholder, startAt: start)
+            coordinator.play(placeholder, startAt: start, incognito: incognito)
             return
         }
         do {
             let details = try await api.videoDetails(id: videoID)
-            coordinator.play(details.video, startAt: start)
+            coordinator.play(details.video, startAt: start, incognito: incognito)
         } catch {
-            FTLog("remote: couldn't load \(videoID) — \(error.localizedDescription)")
-            coordinator.play(placeholder, startAt: start)   // let the player try anyway
+            FTLog("remote: couldn't load \(incognito ? "an incognito link" : videoID) — \(error.localizedDescription)")
+            coordinator.play(placeholder, startAt: start, incognito: incognito)   // let the player try anyway
         }
     }
 
@@ -288,11 +291,11 @@ struct RootTabView: View {
 
     /// Queues a pushed magnet rather than blocking on it. Finding peers and fetching
     /// metadata can take most a minute, so it prepares behind the banner while you carry on.
-    private func playRemoteMagnet(_ magnet: String) async {
+    private func playRemoteMagnet(_ magnet: String, incognito: Bool) async {
         guard let api = TorrServerAPI(urlString: settings.torrServerURL) else {
             coordinator.showRemoteStatus("Torrent streaming isn't set up in Options.", isError: true)
             return
         }
-        queue?.enqueue(magnet: magnet, api: api)
+        queue?.enqueue(magnet: magnet, api: api, incognito: incognito)
     }
 }
