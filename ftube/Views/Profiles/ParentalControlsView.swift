@@ -88,7 +88,7 @@ struct ParentalControlsView: View {
                             }
                         }
                     }
-                    Text("Each profile has its own PIN, set while editing it (profile picker → Manage Profiles). Give the adult profiles a PIN so a child can't switch into them. Stored on this device only — a family convenience lock, not strong security.")
+                    Text("Each profile has its own PIN, set while editing it (profile picker → Manage Profiles). Give the adult profiles a PIN so a child can't switch into them. Shared with your other TVs when sync is on — a family convenience lock, not strong security.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -109,7 +109,7 @@ struct ParentalControlsView: View {
                             Label("Give \(profile.name) a fresh day", systemImage: "arrow.clockwise")
                         }
                     }
-                    Text("The countdown only runs while a video is actually playing — browsing, pausing or walking away costs nothing. It resets each day.")
+                    Text("The countdown only runs while a video is actually playing — browsing, pausing or walking away costs nothing. It resets each day, and with sync on it's one budget across all your TVs.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

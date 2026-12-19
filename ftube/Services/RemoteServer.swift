@@ -8,6 +8,11 @@ struct RemotePlayRequest: Identifiable, Equatable {
     /// Sent with the page's incognito switch on: play it, but record nothing — no history
     /// entry, resume point, watch date, subtitle or artwork, and no copy left on TorrServer.
     var incognito = false
+    /// Sent from the web page: what it called the item, shown until the torrent names itself.
+    var title: String?
+    /// Sent from the web page, where someone already chose to play it: a magnet starts by
+    /// itself once it's ready, instead of waiting in the queue to be picked.
+    var autoPlay = false
 
     enum Kind: Equatable {
         case youtube(videoID: String, startSeconds: Int?)

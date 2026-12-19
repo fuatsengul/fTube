@@ -11,6 +11,7 @@ struct SearchView: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @EnvironmentObject private var queue: TorrentQueue
+    @EnvironmentObject private var watchList: WatchList
 
     // Safe to observe: results live in a UIKit collection view, so an update pushes data into
     // it rather than rebuilding a hosted SwiftUI view (which used to reset focus).
@@ -61,7 +62,18 @@ struct SearchView: View {
             initialQuery: Self.debugQuery
         )
         .ignoresSafeArea()
-        .onAppear { model.recents = library.searchHistory }
+        .onAppear {
+            model.recents = library.searchHistory
+            model.watchlist = watchItems
+        }
+        .onChange(of: watchList.items) { _, _ in model.watchlist = watchItems }
+    }
+
+    /// The watch list is a list of things to find releases for, so it only shows where torrents
+    /// can be searched — never on a kids profile. A dozen is plenty above the recent searches.
+    private var watchItems: [WatchItem] {
+        guard searchesTorrents else { return [] }
+        return Array(watchList.unwatched(for: profiles.current?.id).prefix(12))
     }
 
     private var watchedFractions: [String: Double] {
@@ -211,16 +223,7 @@ struct SearchView: View {
             queue.remove(item.id, api: api)
             return
         }
-        // Playable as soon as there's a file, even mid-buffer — a healthy swarm is watchable
-        // long before the target is reached.
-        guard let api, let hash = item.hash, let file = item.file,
-              let url = api.streamURL(hash: hash, file: file) else { return }
-        coordinator.playTorrent(TorrentPlayback(
-            hash: hash, url: url, title: item.title, fileName: file.name,
-            serverURL: settings.torrServerURL, fileSizeBytes: file.lengthBytes,
-            magnet: item.magnet, fileIndex: file.id, incognito: item.incognito
-        ))
-        queue.handOff(item.id)
+        queue.play(item, coordinator: coordinator, torrServerURL: settings.torrServerURL)
     }
 
     /// Chosen releases go through the queue, so finding peers and buffering happens behind the

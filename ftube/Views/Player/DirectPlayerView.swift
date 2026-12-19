@@ -52,6 +52,10 @@ struct DirectPlayerView: View {
                         sponsorSegments: sponsorSegments,
                         // Now Playing reaches every phone in the Home.
                         anonymousNowPlaying: incognito,
+                        remote: TVRemote.Item(title: detailedVideo.title, subtitle: detailedVideo.author,
+                                              thumbnailURL: detailedVideo.thumbnailURL,
+                                              video: incognito ? nil : detailedVideo,
+                                              isLive: detailedVideo.isLive),
                         onPlaybackTick: { seconds in
                             screenTime.addPlaybackTime(seconds)
                             if screenTime.isExhausted {

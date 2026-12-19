@@ -41,15 +41,7 @@ struct TorrentQueueBanner: View {
         case .resolving, .buffering, .ready:
             // Playable as soon as there's a file, even mid-buffer — waiting is a choice, not
             // a requirement, and a healthy swarm is ready long before the target is hit.
-            guard let api, let hash = item.hash, let file = item.file,
-                  let url = api.streamURL(hash: hash, file: file) else { return }
-            coordinator.playTorrent(TorrentPlayback(
-                hash: hash, url: url, title: item.title,
-                fileName: file.name, serverURL: settings.torrServerURL,
-                fileSizeBytes: file.lengthBytes, magnet: item.magnet, fileIndex: file.id,
-                incognito: item.incognito
-            ))
-            queue.handOff(item.id)
+            queue.play(item, coordinator: coordinator, torrServerURL: settings.torrServerURL)
         }
     }
 }

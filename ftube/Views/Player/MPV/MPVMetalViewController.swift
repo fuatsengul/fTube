@@ -171,7 +171,10 @@ final class MPVMetalViewController: UIViewController {
                 title: getString(prefix + "title"),
                 language: getString(prefix + "lang"),
                 codec: getString(prefix + "codec"),
-                isSelected: getFlag(prefix + "selected")
+                isSelected: getFlag(prefix + "selected"),
+                isExternal: getFlag(prefix + "external"),
+                channels: getInt(prefix + "demux-channel-count"),
+                isForced: getFlag(prefix + "forced")
             )
         }
     }
@@ -213,6 +216,52 @@ final class MPVMetalViewController: UIViewController {
     func disableSubtitles() {
         guard mpv != nil else { return }
         mpv_set_property_string(mpv, "sid", "no")
+    }
+
+    // MARK: - Volume and what's on screen
+
+    /// mpv's own volume, 0–100. (The TV's or the receiver's volume is theirs.)
+    var volume: Double {
+        get { getDouble("volume") }
+        set {
+            guard mpv != nil else { return }
+            var value = min(100, max(0, newValue))
+            mpv_set_property(mpv, "volume", MPV_FORMAT_DOUBLE, &value)
+        }
+    }
+
+    var isMuted: Bool {
+        get { mpv != nil && getFlag("mute") }
+        set { setFlag("mute", newValue) }
+    }
+
+    /// What's playing, for the web page's remote: width, height, codec, fps, hdr, audio.
+    func streamInfo() -> [String: Any] {
+        guard mpv != nil else { return [:] }
+        var out: [String: Any] = [:]
+        let w = getInt("video-params/w"), h = getInt("video-params/h")
+        if w > 0, h > 0 { out["width"] = w; out["height"] = h }
+        if let format = getString("video-format") { out["codec"] = Self.codecName(format) }
+        let fps = getDouble("container-fps")
+        if fps > 0 { out["fps"] = (fps * 1000).rounded() / 1000 }
+        switch getString("video-params/gamma") {
+        case "pq": out["hdr"] = "HDR10"
+        case "hlg": out["hdr"] = "HLG"
+        default: break
+        }
+        if let audio = getString("audio-codec-name") {
+            let channels = getInt("audio-params/channel-count")
+            let layout = [1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"][channels] ?? (channels > 0 ? "\(channels) ch" : nil)
+            out["audio"] = [Self.codecName(audio), layout].compactMap { $0 }.joined(separator: " ")
+        }
+        return out
+    }
+
+    private static func codecName(_ codec: String) -> String {
+        let names = ["hevc": "HEVC", "h264": "H.264", "av1": "AV1", "vp9": "VP9", "vp8": "VP8", "mpeg2video": "MPEG-2",
+                     "eac3": "E-AC-3", "ac3": "AC-3", "aac": "AAC", "dts": "DTS", "truehd": "TrueHD", "opus": "Opus",
+                     "flac": "FLAC", "mp3": "MP3", "vorbis": "Vorbis"]
+        return names[codec.lowercased()] ?? codec.uppercased()
     }
 
     func togglePause() { getFlag("pause") ? play() : pause() }

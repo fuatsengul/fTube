@@ -21,6 +21,8 @@ struct QueuedTorrent: Identifiable, Equatable {
     /// Pushed with the web page's incognito switch on; carried to the player so it records
     /// nothing and drops the torrent from the server afterwards.
     var incognito = false
+    /// Start playing as soon as it's ready (sent from the web page's "Play on…").
+    var autoPlay = false
 
     var progress: Double {
         guard totalBytes > 0 else { return 0 }
@@ -94,18 +96,27 @@ final class TorrentQueue: ObservableObject {
     /// banner's numbers, which read as the download having stopped — it hadn't.
     private var pollers: [UUID: Task<Void, Never>] = [:]
 
+    /// Called when an item marked `autoPlay` becomes ready.
+    var onAutoPlay: (@MainActor (QueuedTorrent) -> Void)?
+
     var hasItems: Bool { !items.isEmpty }
     var readyCount: Int { items.filter(\.isReady).count }
 
-    func enqueue(magnet: String, api: TorrServerAPI, title: String = "Torrent", incognito: Bool = false) {
+    func enqueue(magnet: String, api: TorrServerAPI, title: String = "Torrent", incognito: Bool = false,
+                 autoPlay: Bool = false) {
         // Pushing the same magnet twice should just surface the existing entry — though asking
-        // for privacy the second time still counts.
+        // for privacy, or to play it now, the second time still counts.
         if let index = items.firstIndex(where: { $0.magnet == magnet }) {
             if incognito { items[index].incognito = true }
+            if autoPlay {
+                items[index].autoPlay = true
+                if items[index].isReady { onAutoPlay?(items[index]) }
+            }
             return
         }
         var item = QueuedTorrent(magnet: magnet, title: title, state: .resolving)
         item.incognito = incognito
+        item.autoPlay = autoPlay
         items.append(item)
         tasks[item.id] = Task { await prepare(item.id, api: api) }
     }
@@ -222,7 +233,26 @@ final class TorrentQueue: ObservableObject {
 
     private func update(_ id: UUID, _ change: (inout QueuedTorrent) -> Void) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        let wasReady = items[index].isReady
         change(&items[index])
+        let item = items[index]
+        if !wasReady, item.isReady, item.autoPlay { onAutoPlay?(item) }
+    }
+
+    /// Plays a queued item and hands it to the player. False if it has no file yet.
+    @discardableResult
+    func play(_ item: QueuedTorrent, coordinator: PlaybackCoordinator, torrServerURL: String) -> Bool {
+        // Playable as soon as there's a file, even mid-buffer — a healthy swarm is watchable
+        // long before the target is reached.
+        guard let api = TorrServerAPI(urlString: torrServerURL), let hash = item.hash, let file = item.file,
+              let url = api.streamURL(hash: hash, file: file) else { return false }
+        coordinator.playTorrent(TorrentPlayback(
+            hash: hash, url: url, title: item.title, fileName: file.name,
+            serverURL: torrServerURL, fileSizeBytes: file.lengthBytes,
+            magnet: item.magnet, fileIndex: file.id, incognito: item.incognito
+        ))
+        handOff(item.id)
+        return true
     }
 }
 

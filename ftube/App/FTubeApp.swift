@@ -9,6 +9,7 @@ struct FTubeApp: App {
     @StateObject private var screenTime = ScreenTime()
     @StateObject private var coordinator = PlaybackCoordinator()
     @StateObject private var torrentQueue = TorrentQueue()
+    @StateObject private var watchList = WatchList()
 
     var body: some Scene {
         WindowGroup {
@@ -19,6 +20,7 @@ struct FTubeApp: App {
                 .environmentObject(screenTime)
                 .environmentObject(coordinator)
                 .environmentObject(torrentQueue)
+                .environmentObject(watchList)
                 .environment(\.torrentQueue, torrentQueue)
                 .preferredColorScheme(.dark)
         }
@@ -27,7 +29,9 @@ struct FTubeApp: App {
 
 /// Shows the profile picker until a profile is chosen, then the main tabs.
 struct RootView: View {
+    @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var profiles: ProfileStore
+    @EnvironmentObject private var watchList: WatchList
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var screenTime: ScreenTime
     @EnvironmentObject private var coordinator: PlaybackCoordinator
@@ -53,7 +57,10 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .background, .inactive:
+            case .background:
+                if leftAt == nil { leftAt = Date() }
+                SyncEngine.shared.stop()
+            case .inactive:
                 if leftAt == nil { leftAt = Date() }
             case .active:
                 // Coming back after a while, return to "Who's watching?" rather than dropping
@@ -64,6 +71,7 @@ struct RootView: View {
                     profiles.signOut()
                 }
                 leftAt = nil
+                SyncEngine.shared.start()
             @unknown default:
                 break
             }
@@ -71,8 +79,10 @@ struct RootView: View {
         .onChange(of: profiles.current) { _, profile in
             library.load(profile: profile?.id)
             screenTime.configure(profile: profile)
+            SyncEngine.shared.requestSync()
         }
         .onAppear {
+            startSync()
             // Debug: `-autoprofile` skips the picker; `-kidsdemo` enters the kids profile with
             // a 30-minute budget so the countdown pill can be inspected.
             let kids = args.contains("-kidsdemo")
@@ -127,6 +137,66 @@ struct RootView: View {
                 }
             }
             // HARNESS-END
+        }
+    }
+
+    // MARK: - Sync
+
+    /// Hands the stores to the sync engine and starts it. Profiles go before libraries, so a
+    /// new profile exists before its history arrives.
+    private func startSync() {
+        let sync = SyncEngine.shared
+        let profiles = self.profiles
+        let library = self.library
+        let screenTime = self.screenTime
+        library.profileIDs = { [weak profiles] in profiles?.profiles.map(\.id) ?? [] }
+        profiles.hasData = { [weak library, weak profiles] id in
+            (library?.hasData(id) ?? false) || profiles?.lastUsedProfile?.id == id
+        }
+        profiles.adopt = { [weak library, weak screenTime] from, to in
+            library?.moveData(from: from, to: to)
+            screenTime?.moveData(from: from, to: to)
+        }
+        sync.participants = [settings, profiles, library, screenTime, watchList]
+        sync.onCommand = { command in handle(command) }
+        TVRemote.shared.profileID = { [weak profiles] in profiles?.current.map { ProfileWireID.wire($0.id) } }
+        sync.start()
+    }
+
+    /// "Play on this TV" from the web page: switch to the profile it was sent for, then play
+    /// as if the link came from a phone — except that a torrent starts by itself once ready.
+    private func handle(_ command: RemoteCommand) {
+        if command.kind == "control" {
+            TVRemote.shared.handle(command)
+            return
+        }
+        let kind: RemotePlayRequest.Kind
+        switch command.kind {
+        case "youtube":
+            guard let id = command.videoId else { return }
+            kind = .youtube(videoID: id, startSeconds: command.startSeconds.map { Int($0) })
+        case "magnet":
+            guard let magnet = command.magnet else { return }
+            kind = .magnet(magnet)
+        default:
+            return
+        }
+        // A hand-off from the web page leaves its resume point just before; fetch it now rather
+        // than at the next scheduled sync, so a torrent starts where it was left.
+        SyncEngine.shared.requestSync()
+        var request = RemotePlayRequest(kind: kind)
+        request.title = command.title
+        request.autoPlay = true
+
+        let target = command.profile.flatMap(UUID.init(uuidString:))
+            .flatMap { id in profiles.profiles.first { $0.id == id } }
+            ?? (profiles.current == nil ? profiles.lastUsedProfile ?? profiles.profiles.first : nil)
+        if let target, profiles.current?.id != target.id {
+            profiles.select(target)
+            // The tabs are rebuilt for the new profile; they pick the request up when they appear.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { RemoteServer.shared.request = request }
+        } else {
+            RemoteServer.shared.request = request
         }
     }
 }

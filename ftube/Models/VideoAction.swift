@@ -38,6 +38,13 @@ struct VideoActionsProvider {
             systemImage: saved ? "bookmark.slash" : "bookmark"
         ) { library.toggleSaved(video) })
 
+        let liked = library.isLiked(video)
+        actions.append(VideoAction(
+            id: "like",
+            title: liked ? "Unlike" : "Like",
+            systemImage: liked ? "hand.thumbsup.fill" : "hand.thumbsup"
+        ) { library.toggleLiked(video) })
+
         // Channel actions are meaningless for a torrent, and following one would be nonsense —
         // but forgetting it matters every bit as much.
         guard !video.isTorrent, !video.authorID.isEmpty else {
@@ -92,7 +99,8 @@ struct VideoActionsProvider {
     /// Forgetting: history entry, resume point, watch date, and any bound subtitle. For a
     /// torrent the server copy goes too, which is the last place a trace would remain.
     private func eraseAction(for video: Video) -> VideoAction? {
-        guard library.history.contains(where: { $0.id == video.id }) || library.isSaved(video) else {
+        guard library.history.contains(where: { $0.id == video.id }) || library.isSaved(video)
+                || library.isLiked(video) else {
             return nil
         }
         return VideoAction(

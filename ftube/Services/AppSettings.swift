@@ -2,9 +2,15 @@ import Foundation
 import Combine
 
 /// User-configurable settings: the Invidious server and playback preferences.
-final class AppSettings: ObservableObject {
+///
+/// The servers, keys and family-wide choices are shared with the other TVs through sync, by the
+/// names in `share(_:_:_:)` calls; picture and playback preferences stay per TV.
+final class AppSettings: ObservableObject, SyncParticipant {
     @Published var serverURLString: String {
-        didSet { UserDefaults.standard.set(serverURLString, forKey: Keys.server) }
+        didSet {
+            UserDefaults.standard.set(serverURLString, forKey: Keys.server)
+            share("serverURL", oldValue, serverURLString)
+        }
     }
     @Published var proxyStreams: Bool {
         didSet { UserDefaults.standard.set(proxyStreams, forKey: Keys.proxy) }
@@ -21,12 +27,16 @@ final class AppSettings: ObservableObject {
 
     /// Skip sponsor segments via SponsorBlock.
     @Published var sponsorBlockEnabled: Bool {
-        didSet { UserDefaults.standard.set(sponsorBlockEnabled, forKey: Keys.sponsorBlock) }
+        didSet {
+            UserDefaults.standard.set(sponsorBlockEnabled, forKey: Keys.sponsorBlock)
+            share("sponsorBlockEnabled", oldValue, sponsorBlockEnabled)
+        }
     }
     /// Which SponsorBlock categories to skip.
     @Published var sponsorCategories: Set<SponsorCategory> {
         didSet {
             UserDefaults.standard.set(sponsorCategories.map(\.rawValue), forKey: Keys.sponsorCategories)
+            share("sponsorCategories", oldValue.map(\.rawValue).sorted(), sponsorCategories.map(\.rawValue).sorted())
         }
     }
 
@@ -37,36 +47,72 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(remoteEnabled, forKey: Keys.remote) }
     }
 
+    // MARK: - Sync (per TV)
+
+    /// The ftube-sync server that shares profiles, libraries, kids' screen time and these
+    /// settings between the TVs. Empty = this TV keeps everything to itself.
+    @Published var syncURL: String {
+        didSet { UserDefaults.standard.set(syncURL, forKey: SyncEngine.Keys.url) }
+    }
+    @Published var syncToken: String {
+        didSet { UserDefaults.standard.set(syncToken, forKey: SyncEngine.Keys.token) }
+    }
+    /// What this TV is called in the web page's "Play on…" list.
+    @Published var tvName: String {
+        didSet { UserDefaults.standard.set(tvName, forKey: SyncEngine.Keys.tvName) }
+    }
+
     // MARK: - Torrent streaming
 
     /// TorrServer base URL — turns a magnet into an HTTP stream mpv can play.
     @Published var torrServerURL: String {
-        didSet { UserDefaults.standard.set(torrServerURL, forKey: Keys.torrServer) }
+        didSet {
+            UserDefaults.standard.set(torrServerURL, forKey: Keys.torrServer)
+            share("torrServerURL", oldValue, torrServerURL)
+        }
     }
     /// Prowlarr base URL and API key, used for search across whatever indexers it has.
     @Published var prowlarrURL: String {
-        didSet { UserDefaults.standard.set(prowlarrURL, forKey: Keys.prowlarr) }
+        didSet {
+            UserDefaults.standard.set(prowlarrURL, forKey: Keys.prowlarr)
+            share("prowlarrURL", oldValue, prowlarrURL)
+        }
     }
     @Published var prowlarrAPIKey: String {
-        didSet { UserDefaults.standard.set(prowlarrAPIKey, forKey: Keys.prowlarrKey) }
+        didSet {
+            UserDefaults.standard.set(prowlarrAPIKey, forKey: Keys.prowlarrKey)
+            share("prowlarrAPIKey", oldValue, prowlarrAPIKey)
+        }
     }
     /// Subtitle languages to prefer, as ISO 639-1 codes, most-wanted first.
     ///
     /// Drives which embedded track is picked automatically and which languages a subtitle
     /// search asks for.
     @Published var subtitleLanguages: [String] {
-        didSet { UserDefaults.standard.set(subtitleLanguages, forKey: Keys.subtitleLanguages) }
+        didSet {
+            UserDefaults.standard.set(subtitleLanguages, forKey: Keys.subtitleLanguages)
+            share("subtitleLanguages", oldValue, subtitleLanguages)
+        }
     }
 
     /// OpenSubtitles needs a per-application key for every request; there's no anonymous access.
     @Published var openSubtitlesAPIKey: String {
-        didSet { UserDefaults.standard.set(openSubtitlesAPIKey, forKey: Keys.osAPIKey) }
+        didSet {
+            UserDefaults.standard.set(openSubtitlesAPIKey, forKey: Keys.osAPIKey)
+            share("openSubtitlesAPIKey", oldValue, openSubtitlesAPIKey)
+        }
     }
     @Published var openSubtitlesUsername: String {
-        didSet { UserDefaults.standard.set(openSubtitlesUsername, forKey: Keys.osUsername) }
+        didSet {
+            UserDefaults.standard.set(openSubtitlesUsername, forKey: Keys.osUsername)
+            share("openSubtitlesUsername", oldValue, openSubtitlesUsername)
+        }
     }
     @Published var openSubtitlesPassword: String {
-        didSet { UserDefaults.standard.set(openSubtitlesPassword, forKey: Keys.osPassword) }
+        didSet {
+            UserDefaults.standard.set(openSubtitlesPassword, forKey: Keys.osPassword)
+            share("openSubtitlesPassword", oldValue, openSubtitlesPassword)
+        }
     }
 
     var subtitleSearchConfigured: Bool { !openSubtitlesAPIKey.isEmpty }
@@ -74,7 +120,10 @@ final class AppSettings: ObservableObject {
     /// TMDb, used only to find artwork for torrent items — they arrive with a release name and
     /// nothing else, which looks bare beside YouTube's thumbnails.
     @Published var tmdbAPIKey: String {
-        didSet { UserDefaults.standard.set(tmdbAPIKey, forKey: Keys.tmdbKey) }
+        didSet {
+            UserDefaults.standard.set(tmdbAPIKey, forKey: Keys.tmdbKey)
+            share("tmdbAPIKey", oldValue, tmdbAPIKey)
+        }
     }
 
     /// Languages offered in the picker, in the order most useful here.
@@ -144,6 +193,9 @@ final class AppSettings: ObservableObject {
         openSubtitlesUsername = defaults.string(forKey: Keys.osUsername) ?? ""
         openSubtitlesPassword = defaults.string(forKey: Keys.osPassword) ?? ""
         tmdbAPIKey = defaults.string(forKey: Keys.tmdbKey) ?? ""
+        syncURL = defaults.string(forKey: SyncEngine.Keys.url) ?? ""
+        syncToken = defaults.string(forKey: SyncEngine.Keys.token) ?? ""
+        tvName = defaults.string(forKey: SyncEngine.Keys.tvName) ?? ""
         if let raw = defaults.array(forKey: Keys.sponsorCategories) as? [String] {
             sponsorCategories = Set(raw.compactMap(SponsorCategory.init(rawValue:)))
         } else {
@@ -185,6 +237,11 @@ final class AppSettings: ObservableObject {
             ("provisionProwlarrURL", { self.prowlarrURL = $0 }),
             ("provisionProwlarrKey", { self.prowlarrAPIKey = $0 }),
             ("provisionTMDbKey", { self.tmdbAPIKey = $0 }),
+            ("provisionServerURL", { self.serverURLString = $0 }),
+            ("provisionSyncURL", { self.syncURL = $0 }),
+            ("provisionSyncToken", { self.syncToken = $0 }),
+            // The name Xcode knows the Apple TV by; only until someone names it here.
+            ("provisionTVName", { if self.tvName.isEmpty { self.tvName = $0 } }),
         ]
         for entry in provisioned {
             guard let value = defaults.string(forKey: entry.argument), !value.isEmpty else { continue }
@@ -203,5 +260,77 @@ final class AppSettings: ObservableObject {
 
     func resolutionLabel(_ height: Int) -> String {
         height == 0 ? "Highest available" : "\(height)p"
+    }
+
+    // MARK: - Sync
+
+    private var applyingRemote = false
+
+    /// Hands a household setting to the other TVs when someone here changes it.
+    private func share<T: Encodable & Equatable>(_ name: String, _ old: T, _ new: T) {
+        guard !applyingRemote, old != new else { return }
+        SyncEngine.shared.put(SyncSchema.setting, name, new)
+    }
+
+    /// The UserDefaults key behind each shared setting, so only what someone actually set is
+    /// offered on joining: a fresh TV's defaults mustn't overwrite the house's.
+    private static let sharedKeys: [String: String] = [
+        "serverURL": Keys.server, "sponsorBlockEnabled": Keys.sponsorBlock,
+        "sponsorCategories": Keys.sponsorCategories, "torrServerURL": Keys.torrServer,
+        "prowlarrURL": Keys.prowlarr, "prowlarrAPIKey": Keys.prowlarrKey,
+        "subtitleLanguages": Keys.subtitleLanguages, "openSubtitlesAPIKey": Keys.osAPIKey,
+        "openSubtitlesUsername": Keys.osUsername, "openSubtitlesPassword": Keys.osPassword,
+        "tmdbAPIKey": Keys.tmdbKey,
+    ]
+
+    func applyRemote(_ records: [SyncRecord]) {
+        applyingRemote = true
+        defer { applyingRemote = false }
+        func string(_ r: SyncRecord, _ apply: (String) -> Void) { if let v = r.decode(String.self) { apply(v) } }
+        for r in records where r.ns == SyncSchema.setting && !r.deleted {
+            switch r.key {
+            case "serverURL": string(r) { if $0 != serverURLString { serverURLString = $0 } }
+            case "torrServerURL": string(r) { if $0 != torrServerURL { torrServerURL = $0 } }
+            case "prowlarrURL": string(r) { if $0 != prowlarrURL { prowlarrURL = $0 } }
+            case "prowlarrAPIKey": string(r) { if $0 != prowlarrAPIKey { prowlarrAPIKey = $0 } }
+            case "openSubtitlesAPIKey": string(r) { if $0 != openSubtitlesAPIKey { openSubtitlesAPIKey = $0 } }
+            case "openSubtitlesUsername": string(r) { if $0 != openSubtitlesUsername { openSubtitlesUsername = $0 } }
+            case "openSubtitlesPassword": string(r) { if $0 != openSubtitlesPassword { openSubtitlesPassword = $0 } }
+            case "tmdbAPIKey": string(r) { if $0 != tmdbAPIKey { tmdbAPIKey = $0 } }
+            case "subtitleLanguages":
+                if let v = r.decode([String].self), v != subtitleLanguages { subtitleLanguages = v }
+            case "sponsorBlockEnabled":
+                if let v = r.decode(Bool.self), v != sponsorBlockEnabled { sponsorBlockEnabled = v }
+            case "sponsorCategories":
+                if let v = r.decode([String].self) {
+                    let set = Set(v.compactMap(SponsorCategory.init(rawValue:)))
+                    if set != sponsorCategories { sponsorCategories = set }
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    func seed(server: [SyncRecord]) -> [SyncRecord] {
+        let defaults = UserDefaults.standard
+        let at = SyncSchema.seedTime
+        var out: [SyncRecord] = []
+        func add<T: Encodable>(_ name: String, _ value: T) {
+            guard let key = Self.sharedKeys[name], defaults.object(forKey: key) != nil else { return }
+            out.append(SyncRecord(SyncSchema.setting, name, value, at: at))
+        }
+        add("serverURL", serverURLString)
+        add("torrServerURL", torrServerURL)
+        add("prowlarrURL", prowlarrURL)
+        add("prowlarrAPIKey", prowlarrAPIKey)
+        add("subtitleLanguages", subtitleLanguages)
+        add("openSubtitlesAPIKey", openSubtitlesAPIKey)
+        add("openSubtitlesUsername", openSubtitlesUsername)
+        add("openSubtitlesPassword", openSubtitlesPassword)
+        add("tmdbAPIKey", tmdbAPIKey)
+        add("sponsorBlockEnabled", sponsorBlockEnabled)
+        add("sponsorCategories", sponsorCategories.map(\.rawValue).sorted())
+        return out
     }
 }

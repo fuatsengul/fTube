@@ -287,6 +287,7 @@ final class RecentSearchCell: UICollectionViewCell, UIContextMenuInteractionDele
 
     private let label = UILabel()
     private let icon = UIImageView(image: UIImage(systemName: "clock.arrow.circlepath"))
+    private static let defaultSymbol = "clock.arrow.circlepath"
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -324,9 +325,10 @@ final class RecentSearchCell: UICollectionViewCell, UIContextMenuInteractionDele
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(term: String) {
+    func configure(term: String, symbol: String? = nil) {
         self.term = term
         label.text = term
+        icon.image = UIImage(systemName: symbol ?? Self.defaultSymbol)
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
@@ -368,12 +370,13 @@ final class SectionHeaderView: UICollectionReusableView {
 /// and forcing either into the other's form loses information. Compositional layout lets each
 /// section keep its own rules while the focus engine still sees a single, coherent list.
 final class CombinedResultsCollectionViewController: UICollectionViewController {
-    enum Kind: Int, CaseIterable { case queue, scope, recents, videos, releases }
+    enum Kind: Int, CaseIterable { case queue, scope, watchlist, recents, videos, releases }
 
     var onSelectVideo: ((Video) -> Void)?
     var onSelectRelease: ((TorrentRelease) -> Void)?
     var onSelectRecent: ((String) -> Void)?
     var onRemoveRecent: ((String) -> Void)?
+    var onSelectWatchItem: ((WatchItem) -> Void)?
     var onScopeChange: ((SearchScope) -> Void)?
     var onSelectQueued: ((QueuedTorrent) -> Void)?
     var onRemoveQueued: ((QueuedTorrent) -> Void)?
@@ -392,6 +395,7 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
     /// controller owns focus exclusively — so an overlay outside it is simply unreachable.
     /// Putting the queue in the collection is what gives it a focus route at all.
     private(set) var queued: [QueuedTorrent] = []
+    private(set) var watchlist: [WatchItem] = []
     private(set) var recents: [String] = []
     private(set) var videos: [Video] = []
     private(set) var releases: [TorrentRelease] = []
@@ -434,7 +438,7 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         collectionView.backgroundView = statusLabel
     }
 
-    func update(queued: [QueuedTorrent], recents: [String], videos: [Video],
+    func update(queued: [QueuedTorrent], watchlist: [WatchItem], recents: [String], videos: [Video],
                 releases: [TorrentRelease], showsScopeBar: Bool, isSearching: Bool,
                 status: String?) {
         // A download's status changes every couple of seconds. Reloading the whole collection
@@ -442,6 +446,7 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         // visible queue rows are refreshed in place instead.
         let structural = queued.map(\.id) != self.queued.map(\.id)
             || recents != self.recents
+            || watchlist != self.watchlist
             || videos.map(\.id) != self.videos.map(\.id)
             || releases.map(\.id) != self.releases.map(\.id)
             || showsScopeBar != self.showsScopeBar
@@ -450,10 +455,11 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         self.isSearching = isSearching
         self.queued = queued
         self.recents = recents
+        self.watchlist = watchlist
         self.videos = videos
         self.releases = releases
         self.showsScopeBar = showsScopeBar
-        let empty = queued.isEmpty && recents.isEmpty && videos.isEmpty && releases.isEmpty
+        let empty = queued.isEmpty && watchlist.isEmpty && recents.isEmpty && videos.isEmpty && releases.isEmpty
         statusLabel.text = empty ? status : nil
 
         if structural {
@@ -498,7 +504,7 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         switch kind {
         case .queue:    return listSection(height: 74)
         case .scope:    return scopeSection()
-        case .recents:  return listSection(height: 74)
+        case .watchlist, .recents: return listSection(height: 74)
         case .videos:   return gridSection(environment: environment)
         case .releases: return listSection(height: 150)
         }
@@ -581,6 +587,7 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         switch Kind(rawValue: section) {
         case .queue:    return queued.count
         case .scope:    return showsScopeBar ? SearchScope.allCases.count : 0
+        case .watchlist: return watchlist.count
         case .recents:  return recents.count
         case .videos:   return scope == .torrents ? 0 : videos.count
         case .releases: return scope == .videos ? 0 : releases.count
@@ -594,7 +601,7 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
         let view = collectionView.dequeueReusableSupplementaryView(
             ofKind: kind, withReuseIdentifier: SectionHeaderView.reuseID, for: indexPath)
         let titles: [Kind: String] = [.queue: "Downloading", .scope: "",
-                                      .recents: "Recent Searches",
+                                      .watchlist: "Movies & Shows", .recents: "Recent Searches",
                                       .videos: "Videos", .releases: "Torrents"]
         if let header = view as? SectionHeaderView, let section = Kind(rawValue: indexPath.section) {
             let count = self.collectionView(collectionView, numberOfItemsInSection: indexPath.section)
@@ -633,6 +640,14 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
                              attributes: .destructive) { _ in self?.onRemoveQueued?(item) },
                 ])
             }
+            return cell
+
+        case .watchlist:
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: RecentSearchCell.reuseID, for: indexPath)
+            let item = watchlist[indexPath.item]
+            (cell as? RecentSearchCell)?.configure(term: item.label, symbol: item.isShow ? "tv" : "film")
+            (cell as? RecentSearchCell)?.menuProvider = nil
             return cell
 
         case .recents:
@@ -679,6 +694,7 @@ final class CombinedResultsCollectionViewController: UICollectionViewController 
             scope = picked
             onScopeChange?(picked)
             collectionView.reloadData()
+        case .watchlist: onSelectWatchItem?(watchlist[indexPath.item])
         case .recents:  onSelectRecent?(recents[indexPath.item])
         case .videos:   onSelectVideo?(videos[indexPath.item])
         case .releases: onSelectRelease?(releases[indexPath.item])

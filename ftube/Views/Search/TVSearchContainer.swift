@@ -8,6 +8,8 @@ final class SearchResultsModel: ObservableObject {
     /// Torrent releases for the same query, shown in their own section.
     @Published var releases: [TorrentRelease] = []
     @Published var recents: [String] = []
+    /// The household's movies and shows, offered as ready-made searches in an empty box.
+    @Published var watchlist: [WatchItem] = []
     /// The last query written to history, so browsing the results doesn't rewrite it on
     /// every focus move.
     var lastCommitted = ""
@@ -118,6 +120,10 @@ struct TVSearchContainer: UIViewControllerRepresentable {
             searchController?.searchBar.text = term
             onSelectRecent(term)
         }
+        results.onSelectWatchItem = { [weak searchController] item in
+            searchController?.searchBar.text = item.query
+            onSelectRecent(item.query)
+        }
 
         // Setting the text drives searchResultsUpdater exactly as typing would.
         if let initialQuery, !initialQuery.isEmpty {
@@ -146,6 +152,7 @@ struct TVSearchContainer: UIViewControllerRepresentable {
         // Recent searches are for an empty box. Once there's a query they'd only push the
         // results further down, so they give way to them.
         context.coordinator.results?.update(queued: queued,
+                                            watchlist: model.query.isEmpty ? model.watchlist : [],
                                             recents: model.query.isEmpty ? model.recents : [],
                                             videos: model.videos,
                                             releases: model.releases,

@@ -4,8 +4,9 @@ import Combine
 /// Owns the list of viewer profiles, the active profile, and parental settings.
 ///
 /// Persisted in `UserDefaults` (the durable local store on tvOS). Each profile's history and
-/// saved videos live under keys namespaced by profile id — see `Library`.
-final class ProfileStore: ObservableObject {
+/// saved videos live under keys namespaced by profile id — see `Library`. Profiles, PINs, the
+/// approved channels and the kids' search switch are shared with the other TVs through sync.
+final class ProfileStore: ObservableObject, SyncParticipant {
     @Published private(set) var profiles: [Profile] = []
     /// The profile currently in use. `nil` means "show the profile picker".
     @Published private(set) var current: Profile?
@@ -18,8 +19,20 @@ final class ProfileStore: ObservableObject {
     /// Whether child profiles may use Search. On by default — kids' search only ever queries
     /// inside the approved channels, so it can't surface anything outside the allowlist.
     @Published var childSearchEnabled: Bool {
-        didSet { defaults.set(childSearchEnabled, forKey: Keys.childSearch) }
+        didSet {
+            defaults.set(childSearchEnabled, forKey: Keys.childSearch)
+            guard !applyingRemote, oldValue != childSearchEnabled else { return }
+            sync.put(SyncSchema.family, SyncSchema.childSearch, SyncSchema.BoolValue(value: childSearchEnabled))
+        }
     }
+
+    /// Set by the app: whether a profile has been used here (it has lists, or it's on screen).
+    var hasData: (UUID) -> Bool = { _ in false }
+    /// Set by the app: moves a profile's lists and screen time to another id.
+    var adopt: (_ from: UUID, _ to: UUID) -> Void = { _, _ in }
+
+    private var sync: SyncEngine { SyncEngine.shared }
+    private var applyingRemote = false
 
     /// Channel IDs a parent has approved for child profiles.
     @Published private(set) var approvedChannels: [Channel] = []
@@ -71,7 +84,7 @@ final class ProfileStore: ObservableObject {
     }
 
     /// Two adults and one child to start with — all renamable.
-    private static func defaultProfiles() -> [Profile] {
+    static func defaultProfiles() -> [Profile] {
         [
             Profile(name: "Profile 1", kind: .adult, colorIndex: 0, symbol: "person.fill"),
             Profile(name: "Profile 2", kind: .adult, colorIndex: 1, symbol: "person.crop.circle.fill"),
@@ -114,6 +127,7 @@ final class ProfileStore: ObservableObject {
         guard canAddProfile else { return }
         profiles.append(profile)
         persistProfiles()
+        publish(profile)
     }
 
     func update(_ profile: Profile) {
@@ -121,6 +135,7 @@ final class ProfileStore: ObservableObject {
         profiles[index] = profile
         if current?.id == profile.id { current = profile }
         persistProfiles()
+        publish(profile)
     }
 
     func delete(_ profile: Profile) {
@@ -132,6 +147,7 @@ final class ProfileStore: ObservableObject {
         Library.eraseData(for: profile.id)
         if current?.id == profile.id { current = nil }
         persistProfiles()
+        sync.delete(SyncSchema.profile, ProfileWireID.wire(profile.id))
     }
 
     // MARK: - Parental controls
@@ -153,6 +169,7 @@ final class ProfileStore: ObservableObject {
             pins.removeValue(forKey: profile.id.uuidString)
         }
         persistPINs()
+        publish(profile)
     }
 
     private func persistPINs() {
@@ -163,11 +180,13 @@ final class ProfileStore: ObservableObject {
         guard !approvedChannels.contains(where: { $0.id == channel.id }) else { return }
         approvedChannels.append(channel)
         persistApproved()
+        sync.put(SyncSchema.approved, channel.id, SyncSchema.ChannelValue(channel: WireChannel(channel)))
     }
 
     func removeApproved(_ channel: Channel) {
         approvedChannels.removeAll { $0.id == channel.id }
         persistApproved()
+        sync.delete(SyncSchema.approved, channel.id)
     }
 
     // MARK: - Persistence
@@ -180,5 +199,117 @@ final class ProfileStore: ObservableObject {
     private func persistApproved() {
         guard let data = try? JSONEncoder().encode(approvedChannels) else { return }
         defaults.set(data, forKey: Keys.approved)
+    }
+
+    // MARK: - Sync
+
+    private func value(_ p: Profile) -> SyncSchema.ProfileValue {
+        let pin = pins[p.id.uuidString]
+        return SyncSchema.ProfileValue(id: ProfileWireID.wire(p.id), name: p.name, kind: p.isChild ? "CHILD" : "ADULT",
+                                       colorIndex: p.colorIndex, symbol: p.symbol,
+                                       pin: (pin ?? "").isEmpty ? nil : pin)
+    }
+
+    private func publish(_ profile: Profile) {
+        guard let stored = profiles.first(where: { $0.id == profile.id }) else { return }
+        sync.put(SyncSchema.profile, ProfileWireID.wire(stored.id), value(stored))
+    }
+
+    func applyRemote(_ records: [SyncRecord]) {
+        var profilesChanged = false, pinsChanged = false, approvedChanged = false
+        for r in records {
+            switch r.ns {
+            case SyncSchema.profile:
+                guard let id = ProfileWireID.remember(r.key) else { continue }
+                if r.deleted {
+                    guard profiles.contains(where: { $0.id == id }) else { continue }
+                    profiles.removeAll { $0.id == id }
+                    pins.removeValue(forKey: id.uuidString)
+                    Library.eraseData(for: id)
+                    if current?.id == id { current = nil }
+                    profilesChanged = true
+                    pinsChanged = true
+                } else if let v = r.decode(SyncSchema.ProfileValue.self) {
+                    let profile = Profile(id: id, name: v.name, kind: v.kind.uppercased() == "CHILD" ? .child : .adult,
+                                          colorIndex: v.colorIndex, symbol: v.symbol)
+                    if let index = profiles.firstIndex(where: { $0.id == id }) {
+                        profiles[index] = profile
+                    } else {
+                        profiles.append(profile)
+                    }
+                    if current?.id == id { current = profile }
+                    if let pin = v.pin, !pin.isEmpty { pins[id.uuidString] = pin } else { pins.removeValue(forKey: id.uuidString) }
+                    profilesChanged = true
+                    pinsChanged = true
+                }
+            case SyncSchema.approved:
+                approvedChannels.removeAll { $0.id == r.key }
+                if let channel = r.decode(SyncSchema.ChannelValue.self)?.channel.channel {
+                    approvedChannels.append(channel)
+                }
+                approvedChanged = true
+            case SyncSchema.family where r.key == SyncSchema.childSearch:
+                if let value = r.decode(SyncSchema.BoolValue.self)?.value, value != childSearchEnabled {
+                    applyingRemote = true
+                    childSearchEnabled = value
+                    applyingRemote = false
+                }
+            default:
+                break
+            }
+        }
+        if profilesChanged { persistProfiles() }
+        if pinsChanged { persistPINs() }
+        if approvedChanged { persistApproved() }
+    }
+
+    /// On joining a server that already has profiles, this TV's profiles that were never used
+    /// (the defaults a fresh install makes) are dropped rather than added to everyone's picker,
+    /// and a local profile with the same name and kind as one of the family's is merged into it.
+    /// Everything else goes up, dated so the server's own copy wins any clash.
+    func seed(server: [SyncRecord]) -> [SyncRecord] {
+        var onServer: [UUID: SyncRecord] = [:]
+        for r in server where r.ns == SyncSchema.profile {
+            if let id = ProfileWireID.remember(r.key) { onServer[id] = r }
+        }
+        if onServer.values.contains(where: { !$0.deleted }) {
+            let family: [(UUID, SyncSchema.ProfileValue)] = onServer.compactMap { id, r in
+                r.decode(SyncSchema.ProfileValue.self).map { (id, $0) }
+            }
+            for local in profiles where onServer[local.id] == nil {
+                let kind = local.isChild ? "CHILD" : "ADULT"
+                guard let match = family.first(where: { id, v in
+                    v.kind.uppercased() == kind
+                        && v.name.trimmingCharacters(in: .whitespaces).lowercased()
+                            == local.name.trimmingCharacters(in: .whitespaces).lowercased()
+                        && !profiles.contains(where: { $0.id == id })
+                }) else { continue }
+                adopt(local.id, match.0)
+                profiles.removeAll { $0.id == local.id }
+                pins.removeValue(forKey: local.id.uuidString)
+                if current?.id == local.id { current = nil }
+                if defaults.string(forKey: Keys.lastProfile) == local.id.uuidString {
+                    defaults.set(match.0.uuidString, forKey: Keys.lastProfile)
+                }
+            }
+            let defaultNames = Set(Self.defaultProfiles().map(\.name))
+            let unused = profiles.filter {
+                onServer[$0.id] == nil && defaultNames.contains($0.name) && !hasPIN($0)
+                    && !hasData($0.id) && current?.id != $0.id
+            }
+            if !unused.isEmpty {
+                let ids = Set(unused.map(\.id))
+                profiles.removeAll { ids.contains($0.id) }
+            }
+            persistProfiles()
+            persistPINs()
+        }
+        var out = profiles.map { SyncRecord(SyncSchema.profile, ProfileWireID.wire($0.id), value($0), at: SyncSchema.seedTime) }
+        out += approvedChannels.map {
+            SyncRecord(SyncSchema.approved, $0.id, SyncSchema.ChannelValue(channel: WireChannel($0)), at: SyncSchema.seedTime)
+        }
+        out.append(SyncRecord(SyncSchema.family, SyncSchema.childSearch,
+                              SyncSchema.BoolValue(value: childSearchEnabled), at: SyncSchema.seedTime))
+        return out
     }
 }

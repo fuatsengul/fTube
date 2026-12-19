@@ -13,6 +13,9 @@
 #   ./scripts/deploy.sh              build, install, launch
 #   ./scripts/deploy.sh --no-launch  build and install, but don't start it
 #   ./scripts/deploy.sh --dry-run    check tooling, team and device; build nothing
+#   ./scripts/deploy.sh --provision  also hand it the sync server's address and token from
+#                                    ~/.ftube/provision.env (provisionSyncURL, provisionSyncToken),
+#                                    and name it after the device. Nothing is printed.
 #
 # The team id is resolved from $FTUBE_TEAM_ID, then scripts/team.txt, then your keychain.
 
@@ -25,11 +28,13 @@ DERIVED_DATA="build-device"
 
 LAUNCH=1
 DRY_RUN=0
+PROVISION=0
 for arg in "$@"; do
     case "$arg" in
         --no-launch) LAUNCH=0 ;;
         --dry-run)   DRY_RUN=1 ;;
-        -h|--help)   sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --provision) PROVISION=1 ;;
+        -h|--help)   sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -168,10 +173,28 @@ step "Installing to $DEVICE_NAME"
 xcrun devicectl device install app --device "$DEVICE_ID" "$APP_PATH" >/dev/null \
     || fail "Install failed. Make sure the Apple TV is awake and on the network."
 
+# Launch arguments land in UserDefaults' argument domain, where AppSettings picks up the
+# provision* keys once and stores them. Values stay out of the output.
+LAUNCH_ARGS=()
+if [ "$PROVISION" -eq 1 ]; then
+    ENV_FILE="${FTUBE_PROVISION:-$HOME/.ftube/provision.env}"
+    [ -r "$ENV_FILE" ] || fail "No $ENV_FILE to provision from."
+    while IFS='=' read -r key value; do
+        case "$key" in
+            provisionSyncURL|provisionSyncToken) [ -n "$value" ] && LAUNCH_ARGS+=("-$key" "$value") ;;
+        esac
+    done < "$ENV_FILE"
+    [ ${#LAUNCH_ARGS[@]} -gt 0 ] || fail "No provisionSyncURL/provisionSyncToken in $ENV_FILE."
+    LAUNCH_ARGS+=(-provisionTVName "$DEVICE_NAME")
+    LAUNCH=1
+fi
+
 if [ "$LAUNCH" -eq 1 ]; then
-    step "Launching"
+    step "Launching${LAUNCH_ARGS:+ with the sync settings}"
     # Not fatal: the install is what matters, and launching can fail if the TV is asleep.
-    xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID" >/dev/null 2>&1 \
+    # "--" keeps devicectl from reading the app's -provision… arguments as its own options.
+    xcrun devicectl device process launch --device "$DEVICE_ID" --terminate-existing -- "$BUNDLE_ID" \
+        ${LAUNCH_ARGS[@]+"${LAUNCH_ARGS[@]}"} >/dev/null 2>&1 \
         || warn "Couldn't launch it remotely — just open fTube on the Apple TV."
 fi
 

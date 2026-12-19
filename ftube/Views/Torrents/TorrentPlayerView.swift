@@ -74,8 +74,12 @@ struct TorrentPlayerView: View {
     @StateObject private var stats = TorrentStatsMonitor()
     /// The subtitle chosen last time for this file, resolved from the local cache or re-fetched.
     @State private var rememberedSubtitle: URL?
+    /// What that subtitle is, for the web page's remote.
+    @State private var rememberedSubtitleInfo: ExternalSubtitleInfo?
     /// Subtitles downloaded during an incognito watch, deleted when it ends.
     @State private var privateSubtitleIDs: [Int] = []
+    /// Saves the subtitle timing once the adjusting stops.
+    @State private var delaySave: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
 
     /// Resume is keyed by torrent hash + file, since these have no video id.
@@ -97,6 +101,9 @@ struct TorrentPlayerView: View {
             // Now Playing reaches every phone in the Home, so the release name stays local.
             anonymousNowPlaying: true,
             externalSubtitle: rememberedSubtitle,
+            externalSubtitleInfo: rememberedSubtitleInfo,
+            loadSubtitle: { id in await subtitleFile(id) },
+            subtitleDelay: library.remembered(resumeKey)?.subtitleDelay ?? 0,
             statusLine: stats.line,
             preferredSubtitleLanguages: settings.subtitleLanguages,
             subtitleSearch: SubtitleSearchContext(
@@ -105,6 +112,10 @@ struct TorrentPlayerView: View {
                 query: playback.title
             ),
             openSubtitles: OpenSubtitlesAPI(settings: settings),
+            remote: TVRemote.Item(title: playback.title, subtitle: "Torrent",
+                                  thumbnailURL: library.history.first { $0.id == resumeKey }?.thumbnailURL,
+                                  video: playback.incognito ? nil
+                                      : Video.forTorrent(playback.libraryRef, title: playback.title)),
             onSubtitleChosen: { fileID, language in
                 guard !playback.incognito else {
                     privateSubtitleIDs.append(fileID)
@@ -113,6 +124,32 @@ struct TorrentPlayerView: View {
                 library.rememberSubtitle(fileID: fileID, language: language,
                                          for: Video.forTorrent(playback.libraryRef,
                                                                title: playback.title))
+            },
+            onSubtitleDelayChanged: { delay in
+                guard !playback.incognito else { return }
+                delaySave?.cancel()
+                delaySave = Task {
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    guard !Task.isCancelled else { return }
+                    library.rememberSubtitleDelay(delay, for: Video.forTorrent(playback.libraryRef,
+                                                                               title: playback.title))
+                }
+            },
+            rememberedAudioTrack: library.remembered(resumeKey)?.audioTrack,
+            rememberedSubtitleTrack: library.remembered(resumeKey)?.subtitleTrack,
+            onAudioTrackChosen: { index in
+                guard !playback.incognito else { return }
+                library.rememberAudioTrack(index, for: Video.forTorrent(playback.libraryRef, title: playback.title))
+            },
+            onSubtitleTrackChosen: { index, language in
+                guard !playback.incognito else { return }
+                library.rememberSubtitleTrack(index, language: language,
+                                              for: Video.forTorrent(playback.libraryRef, title: playback.title))
+            },
+            onSubtitleUploadChosen: { upload, language in
+                guard !playback.incognito else { return }
+                library.rememberSubtitleUpload(upload, language: language,
+                                               for: Video.forTorrent(playback.libraryRef, title: playback.title))
             },
             onProgress: { seconds, total in
                 guard !playback.incognito else { return }
@@ -161,18 +198,49 @@ struct TorrentPlayerView: View {
         Task.detached { await api.remove(hash: hash) }
     }
 
-    /// Finds the subtitle last used with this file: the cached copy if it's still on disk,
-    /// otherwise re-fetched by id — which spends a download, but only when the cache is gone.
+    /// Finds the subtitle last used with this file, on this TV or elsewhere: a file added on the
+    /// web page comes from the sync server; an OpenSubtitles one from the local cache, then the
+    /// sync server's copy, and only then a fresh download, which spends one of the day's.
     private func resolveRememberedSubtitle() async {
-        guard let fileID = playback.subtitleFileID else { return }
-        let cached = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ftube-sub-\(fileID).srt")
-        if FileManager.default.fileExists(atPath: cached.path) {
-            rememberedSubtitle = cached
+        let ref = library.remembered(resumeKey)
+        // One of the file's own tracks was chosen: mpv turns that on itself.
+        if ref?.subtitleTrack != nil { return }
+        let language = ref?.subtitleLanguage
+        let name = language.flatMap { Locale(identifier: "en").localizedString(forLanguageCode: $0) }
+        if let upload = ref?.subtitleUpload, upload.allSatisfy(\.isHexDigit),
+           let file = await subtitleFile("up\(upload)") {
+            rememberedSubtitleInfo = ExternalSubtitleInfo(id: "up\(upload)", title: "Your subtitle file", language: language)
+            rememberedSubtitle = file
             return
         }
-        guard let api = OpenSubtitlesAPI(settings: settings),
-              let file = try? await api.downloadSubtitleFile(fileID: fileID) else { return }
+        guard let fileID = ref?.subtitleFileID ?? playback.subtitleFileID,
+              let file = await subtitleFile("os\(fileID)") else { return }
+        rememberedSubtitleInfo = ExternalSubtitleInfo(id: "os\(fileID)", title: "OpenSubtitles · \(name ?? "subtitle")",
+                                                      language: language)
         rememberedSubtitle = file
+    }
+
+    /// A subtitle file by the web page's id for it: "up<id>" for one added there, which only the
+    /// sync server has, or "os<file id>" for OpenSubtitles — from the local cache, then the sync
+    /// server's copy, and only then a fresh download, which spends one of the day's.
+    private func subtitleFile(_ id: String) async -> URL? {
+        if id.hasPrefix("up") {
+            let upload = String(id.dropFirst(2))
+            guard !upload.isEmpty, upload.allSatisfy(\.isHexDigit) else { return nil }
+            return await fromSyncServer("up/\(upload)", cacheAs: "up-\(upload)")
+        }
+        guard id.hasPrefix("os"), let fileID = Int(id.dropFirst(2)) else { return nil }
+        if let file = await fromSyncServer("os/\(fileID)", cacheAs: "\(fileID)") { return file }
+        guard let api = OpenSubtitlesAPI(settings: settings) else { return nil }
+        return try? await api.downloadSubtitleFile(fileID: fileID)
+    }
+
+    /// A subtitle from the local cache, or else the sync server's copy, cached for next time.
+    private func fromSyncServer(_ path: String, cacheAs name: String) async -> URL? {
+        let cached = Library.subtitleCache(name)
+        if FileManager.default.fileExists(atPath: cached.path) { return cached }
+        guard let data = await SyncEngine.shared.fetch("api/subtitles/\(path).srt"),
+              (try? data.write(to: cached, options: .atomic)) != nil else { return nil }
+        return cached
     }
 }

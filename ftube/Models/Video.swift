@@ -16,6 +16,17 @@ struct TorrentRef: Codable, Hashable {
     /// The subtitle last used with this file, so replaying doesn't spend another download.
     var subtitleFileID: Int?
     var subtitleLanguage: String?
+    /// A subtitle file someone added from the web page, kept by the sync server under this id.
+    /// Wins over `subtitleFileID` when both are set.
+    var subtitleUpload: String?
+    /// Seconds the subtitle is shifted by (positive shows it later), as mpv's sub-delay.
+    var subtitleDelay: Double?
+    /// One of the file's own subtitle tracks, counting its subtitle tracks from 0 in file order.
+    var subtitleTrack: Int?
+    /// The file's audio track to play, counting its audio tracks from 0 in file order.
+    var audioTrack: Int?
+
+    var hasRememberedSubtitle: Bool { subtitleFileID != nil || subtitleUpload != nil || subtitleTrack != nil }
 
     /// Stable id for the library, distinct from any YouTube video id.
     var itemID: String { "torrent:\(infoHash):\(fileIndex)" }

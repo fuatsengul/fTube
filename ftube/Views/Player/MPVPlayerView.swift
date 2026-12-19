@@ -29,6 +29,10 @@ struct MPVTrack: Identifiable, Hashable {
     let language: String?
     let codec: String?
     let isSelected: Bool
+    /// Loaded from a separate file (`sub-add`), not one of the file's own tracks.
+    var isExternal = false
+    var channels = 0
+    var isForced = false
 
     var isAudio: Bool { type == "audio" }
     var isSubtitle: Bool { type == "sub" }
@@ -46,6 +50,14 @@ struct MPVTrack: Identifiable, Hashable {
         if parts.isEmpty { parts.append("Track \(id)") }
         return parts.joined(separator: " — ")
     }
+}
+
+/// A subtitle file shown over the video rather than one of its own tracks: `id` is "os<file id>"
+/// for OpenSubtitles or "up<id>" for one added on the web page, as the web page's remote names it.
+struct ExternalSubtitleInfo: Equatable {
+    let id: String
+    let title: String
+    var language: String?
 }
 
 /// A selectable quality (a video-only stream paired with the shared audio track).
@@ -103,6 +115,11 @@ struct MPVPlayerScreen: View {
     /// A subtitle file to load as soon as playback starts — the one remembered for this item.
     /// May arrive after the file opens if it had to be re-fetched.
     var externalSubtitle: URL?
+    /// What `externalSubtitle` is, for the web page's remote.
+    var externalSubtitleInfo: ExternalSubtitleInfo?
+    /// Fetches a subtitle chosen on the web page's remote ("os<file id>" or "up<id>") as a local
+    /// file; nil when this player can't take one.
+    var loadSubtitle: ((String) async -> URL?)?
     /// Set to enable searching OpenSubtitles from the subtitles popup.
     var subtitleSearch: SubtitleSearchContext?
     var openSubtitles: OpenSubtitlesAPI?
@@ -112,6 +129,8 @@ struct MPVPlayerScreen: View {
     /// whichever tvOS user is signed in. For torrent playback that would broadcast the raw
     /// release name, so only the on-screen title stays real.
     var anonymousNowPlaying = false
+    /// What the web page's remote shows for this video; nil keeps it off the remote.
+    var remote: TVRemote.Item?
     let onExit: () -> Void
 
     /// Called on each tick while video is actually playing (drives kids' screen-time budget).
@@ -119,6 +138,16 @@ struct MPVPlayerScreen: View {
     var onPlaybackTick: ((Double) -> Bool)?
     /// Reports a downloaded subtitle so it can be bound to the item and reused.
     var onSubtitleChosen: ((Int, String) -> Void)?
+    /// Reports a change to the subtitle timing, so it can be kept with the item.
+    var onSubtitleDelayChanged: ((Double) -> Void)?
+    /// The file's own audio and subtitle tracks chosen for this item before (counted from 0 in
+    /// file order, as the web page and Android count them), and reports of new choices.
+    var rememberedAudioTrack: Int?
+    var rememberedSubtitleTrack: Int?
+    var onAudioTrackChosen: ((Int) -> Void)?
+    var onSubtitleTrackChosen: ((Int, String?) -> Void)?
+    /// Reports a subtitle file added on the web page and chosen on its remote.
+    var onSubtitleUploadChosen: ((String, String?) -> Void)?
     /// Reports the playback position so it can be resumed later.
     var onProgress: ((Double, Double) -> Void)?
 
@@ -156,6 +185,13 @@ struct MPVPlayerScreen: View {
     /// Subtitle timing offset, in seconds. Release subs are often cut for a different version.
     @State private var subtitleDelay: Double = 0
     @State private var fileLoaded = false
+    /// `externalSubtitle`, kept as state: mpv's file-loaded callback is the closure from the
+    /// player's first render, which still sees that render's properties — so a subtitle that
+    /// arrived before the file opened (any cache hit) was never put on.
+    @State private var externalSubtitleFile: URL?
+    /// Subtitle files shown during this watch, and which of them is on (`ExternalSubtitleInfo.id`).
+    @State private var externals: [(info: ExternalSubtitleInfo, file: URL)] = []
+    @State private var currentExternal: String?
     @State private var subtitleResults: [SubtitleResult] = []
     @State private var isSearchingSubtitles = false
     @State private var subtitleSearchError: String?
@@ -171,6 +207,7 @@ struct MPVPlayerScreen: View {
     @State private var lastTapAt = Date.distantPast
     @State private var skipHint: (side: Int, seconds: Int)?
     @State private var hintTask: Task<Void, Never>?
+    @State private var remoteToken: UUID?
 
     /// Offsets applied as taps continue: double-tap = 10s, then 30, 60, 120.
     private static let skipSteps: [Double] = [10, 30, 60, 120]
@@ -189,12 +226,22 @@ struct MPVPlayerScreen: View {
          sponsorSegments: [SponsorSegment] = [],
          anonymousNowPlaying: Bool = false,
          externalSubtitle: URL? = nil,
+         externalSubtitleInfo: ExternalSubtitleInfo? = nil,
+         loadSubtitle: ((String) async -> URL?)? = nil,
+         subtitleDelay: Double = 0,
          statusLine: String? = nil,
          preferredSubtitleLanguages: [String] = [],
          subtitleSearch: SubtitleSearchContext? = nil,
          openSubtitles: OpenSubtitlesAPI? = nil,
+         remote: TVRemote.Item? = nil,
          onPlaybackTick: ((Double) -> Bool)? = nil,
          onSubtitleChosen: ((Int, String) -> Void)? = nil,
+         onSubtitleDelayChanged: ((Double) -> Void)? = nil,
+         rememberedAudioTrack: Int? = nil,
+         rememberedSubtitleTrack: Int? = nil,
+         onAudioTrackChosen: ((Int) -> Void)? = nil,
+         onSubtitleTrackChosen: ((Int, String?) -> Void)? = nil,
+         onSubtitleUploadChosen: ((String, String?) -> Void)? = nil,
          onProgress: ((Double, Double) -> Void)? = nil,
          onExit: @escaping () -> Void) {
         self.source = source
@@ -207,14 +254,25 @@ struct MPVPlayerScreen: View {
         self.sponsorSegments = sponsorSegments
         self.anonymousNowPlaying = anonymousNowPlaying
         self.externalSubtitle = externalSubtitle
+        self.externalSubtitleInfo = externalSubtitleInfo
+        self.loadSubtitle = loadSubtitle
         self.statusLine = statusLine
         self.preferredSubtitleLanguages = preferredSubtitleLanguages
         self.subtitleSearch = subtitleSearch
         self.openSubtitles = openSubtitles
+        self.remote = remote
         self.onPlaybackTick = onPlaybackTick
         self.onSubtitleChosen = onSubtitleChosen
+        self.onSubtitleDelayChanged = onSubtitleDelayChanged
+        self.rememberedAudioTrack = rememberedAudioTrack
+        self.rememberedSubtitleTrack = rememberedSubtitleTrack
+        self.onAudioTrackChosen = onAudioTrackChosen
+        self.onSubtitleTrackChosen = onSubtitleTrackChosen
+        self.onSubtitleUploadChosen = onSubtitleUploadChosen
         self.onProgress = onProgress
         self.onExit = onExit
+        _subtitleDelay = State(initialValue: subtitleDelay)
+        _externalSubtitleFile = State(initialValue: externalSubtitle)
         _currentQuality = State(initialValue: source.label)
         _currentVideoURL = State(initialValue: source.videoURL)
         _currentAudioURL = State(initialValue: source.audioURL)
@@ -231,8 +289,8 @@ struct MPVPlayerScreen: View {
     private var progress: Double { duration > 0 ? min(max(displayTime / duration, 0), 1) : 0 }
     private var scrubberHot: Bool { scrubMode || focus == .scrubber }
 
-    private var embeddedAudio: [MPVTrack] { embeddedTracks.filter(\.isAudio) }
-    private var embeddedSubs: [MPVTrack] { embeddedTracks.filter(\.isSubtitle) }
+    private var embeddedAudio: [MPVTrack] { embeddedTracks.filter { $0.isAudio && !$0.isExternal } }
+    private var embeddedSubs: [MPVTrack] { embeddedTracks.filter { $0.isSubtitle && !$0.isExternal } }
     /// Show the Audio button when there's a real choice, from either source.
     private var hasAudioChoice: Bool { audioTracks.count > 1 || embeddedAudio.count > 1 }
     /// Search counts as a choice: a file with no subtitles at all is exactly when you want to
@@ -301,9 +359,13 @@ struct MPVPlayerScreen: View {
             startNowPlaying()
         }
         // A remembered subtitle that had to be re-fetched arrives after the file opens.
-        .onChange(of: externalSubtitle) { _, _ in applyExternalSubtitle() }
+        .onChange(of: externalSubtitle) { _, file in
+            externalSubtitleFile = file
+            applyExternalSubtitle(file)
+        }
         .onDisappear {
             NowPlaying.shared.end()
+            TVRemote.shared.end(remoteToken)
             // Remember where we stopped so the video can be resumed.
             if !isLive { onProgress?(currentTime, duration) }
         }
@@ -317,6 +379,7 @@ struct MPVPlayerScreen: View {
                 holder.controller?.pause()
                 isPaused = true
                 NowPlaying.shared.update(elapsed: currentTime, duration: duration, isPaused: true)
+                TVRemote.shared.update(position: currentTime, duration: duration, paused: true, buffering: false)
             }
             // Save position here too: a suspended app can be killed without warning, and
             // `onDisappear` would then never run.
@@ -605,6 +668,166 @@ struct MPVPlayerScreen: View {
         }
         np.begin(title: publishedTitle, channel: publishedChannel,
                  duration: duration, artworkURL: publishedArtwork)
+
+        // The web page's remote: the same moves, and Stop leaves the player. Each shows the
+        // controls for a moment, so whoever is watching sees what just happened.
+        if let remote {
+            remoteToken = TVRemote.shared.begin(remote, controls: TVRemote.Controls(
+                play: { holder.controller?.play(); isPaused = false; poke() },
+                pause: { holder.controller?.pause(); isPaused = true; poke() },
+                toggle: { togglePause() },
+                seek: { position in
+                    guard !isLive else { return }
+                    holder.controller?.seek(to: position)
+                    currentTime = clampTime(position)
+                    poke()
+                },
+                skip: { delta in
+                    guard !isLive else { return }
+                    holder.controller?.seek(by: delta)
+                    currentTime = clampTime(currentTime + delta)
+                    poke()
+                },
+                stop: { onExit() },
+                choose: { command in chooseFromRemote(command) }
+            ))
+        }
+    }
+
+    // MARK: - The web page's remote
+
+    /// The menus as the web page's remote shows them. Ids: "a<n>" for the file's own audio
+    /// tracks and "s<n>" for its subtitle tracks (counted from 0 in file order, as the library
+    /// remembers them), "ya<n>" and "yt<n>" for YouTube's audio tracks and captions, "q<n>" for
+    /// qualities, "os<file id>" and "up<id>" for subtitle files, and "off".
+    private func remoteTracks() -> [String: Any] {
+        var out: [String: Any] = [:]
+        if embeddedAudio.count > 1 {
+            out["audio"] = embeddedAudio.enumerated().map { i, t -> [String: Any] in
+                var entry: [String: Any] = ["id": "a\(i)", "title": t.displayName]
+                if let language = t.language { entry["language"] = language }
+                if let codec = t.codec { entry["codec"] = codec }
+                if t.channels > 0 { entry["channels"] = t.channels }
+                return entry
+            }
+            if let i = embeddedAudio.firstIndex(where: { $0.id == currentEmbeddedAudio }) { out["audioSelected"] = "a\(i)" }
+        } else if audioTracks.count > 1 {
+            out["audio"] = audioTracks.enumerated().map { i, t in
+                ["id": "ya\(i)", "title": t.displayName, "language": t.languageCode] as [String: Any]
+            }
+            if let i = audioTracks.firstIndex(where: { $0.url == currentAudioURL }) { out["audioSelected"] = "ya\(i)" }
+        }
+        if qualities.count > 1 {
+            out["qualities"] = qualities.enumerated().map { i, q in ["id": "q\(i)", "title": q.label] }
+            if let i = qualities.firstIndex(where: { $0.label == currentQuality }) { out["quality"] = "q\(i)" }
+        }
+        var list: [[String: Any]] = embeddedSubs.enumerated().map { i, t in
+            var entry: [String: Any] = ["id": "s\(i)", "title": t.displayName, "kind": "file"]
+            if let language = t.language { entry["language"] = language }
+            if t.isForced { entry["forced"] = true }
+            return entry
+        }
+        list += captions.enumerated().map { i, c in
+            ["id": "yt\(i)", "title": c.label, "language": c.languageCode, "kind": "youtube"] as [String: Any]
+        }
+        list += externals.map { e in
+            var entry: [String: Any] = ["id": e.info.id, "title": e.info.title,
+                                        "kind": e.info.id.hasPrefix("up") ? "added" : "opensubtitles"]
+            if let language = e.info.language { entry["language"] = language }
+            return entry
+        }
+        out["subtitles"] = list
+        let selected: String
+        if let i = embeddedSubs.firstIndex(where: { $0.id == currentEmbeddedSub }) {
+            selected = "s\(i)"
+        } else if let i = captions.firstIndex(where: { $0.id == currentCaption }) {
+            selected = "yt\(i)"
+        } else if currentCaption != "off", let currentExternal {
+            selected = currentExternal
+        } else {
+            selected = "off"
+        }
+        out["subtitle"] = selected
+        out["delay"] = subtitleDelay
+        out["delayable"] = selected != "off"
+        out["search"] = loadSubtitle != nil
+        return out
+    }
+
+    /// A choice made on the web page's remote, handled as if made in the menus here — so it's
+    /// remembered the same way.
+    private func chooseFromRemote(_ command: RemoteCommand) {
+        func number(_ id: String?, _ prefix: String) -> Int? {
+            guard let id, id.hasPrefix(prefix) else { return nil }
+            return Int(id.dropFirst(prefix.count))
+        }
+        let id = command.track
+        switch command.action {
+        case "audio":
+            if let n = number(id, "a"), embeddedAudio.indices.contains(n) {
+                if embeddedAudio[n].id != currentEmbeddedAudio { selectEmbeddedAudio(embeddedAudio[n]) }
+            } else if let n = number(id, "ya"), audioTracks.indices.contains(n) {
+                if audioTracks[n].url != currentAudioURL { selectAudio(audioTracks[n]) }
+            }
+        case "quality":
+            if let n = number(id, "q"), qualities.indices.contains(n), qualities[n].label != currentQuality {
+                selectQuality(qualities[n])
+            }
+        case "delay":
+            setSubtitleDelay(command.seconds ?? 0)
+        case "volume":
+            if let volume = command.volume { holder.controller?.volume = volume }
+            if let muted = command.muted { holder.controller?.isMuted = muted }
+        case "subtitle":
+            if let fileID = command.fileId {
+                let title = command.label ?? "OpenSubtitles"
+                Task { await useRemoteSubtitle(ExternalSubtitleInfo(id: "os\(fileID)", title: title, language: command.language)) }
+            } else if let upload = command.upload, upload.allSatisfy(\.isHexDigit) {
+                let title = command.label ?? "Your subtitle file"
+                Task { await useRemoteSubtitle(ExternalSubtitleInfo(id: "up\(upload)", title: title, language: command.language)) }
+            } else if id == "off" {
+                selectCaption(nil)
+            } else if let n = number(id, "s"), embeddedSubs.indices.contains(n) {
+                selectEmbeddedSub(embeddedSubs[n])
+            } else if let n = number(id, "yt"), captions.indices.contains(n) {
+                selectCaption(captions[n])
+            } else if let known = externals.first(where: { $0.info.id == id }) {
+                Task { await useRemoteSubtitle(known.info) }
+            }
+        default:
+            return
+        }
+    }
+
+    /// A subtitle file chosen on the remote: fetched (or reused), shown and remembered.
+    private func useRemoteSubtitle(_ info: ExternalSubtitleInfo) async {
+        let file: URL
+        if let known = externals.first(where: { $0.info.id == info.id }) {
+            file = known.file
+        } else if let fetched = await loadSubtitle?(info.id) {
+            file = fetched
+        } else {
+            FTLog("remote: couldn't fetch subtitle \(info.id)")
+            return
+        }
+        currentEmbeddedSub = nil
+        currentCaption = "online-\(info.id)"
+        holder.controller?.addSubtitle(file)
+        noteExternal(info, file)
+        if info.id.hasPrefix("os"), let fileID = Int(info.id.dropFirst(2)) {
+            onSubtitleChosen?(fileID, info.language ?? "")
+        } else if info.id.hasPrefix("up") {
+            onSubtitleUploadChosen?(String(info.id.dropFirst(2)), info.language)
+        }
+        if subtitleDelay != 0 { setSubtitleDelay(0) }
+        poke()
+    }
+
+    /// Lists a subtitle file as the one showing.
+    private func noteExternal(_ info: ExternalSubtitleInfo, _ file: URL) {
+        externals.removeAll { $0.info.id == info.id }
+        externals.append((info, file))
+        currentExternal = info.id
     }
 
     private func tick() {
@@ -614,6 +837,11 @@ struct MPVPlayerScreen: View {
         isPaused = c.isPaused
         c.setPanEnabled(scrubMode) // swipe only scrubs while unlocked
         NowPlaying.shared.update(elapsed: currentTime, duration: duration, isPaused: isPaused)
+        TVRemote.shared.update(position: c.currentTime, duration: duration, paused: isPaused, buffering: buffering)
+        if remoteToken != nil, fileLoaded {
+            TVRemote.shared.setTracks(remoteTracks())
+            TVRemote.shared.setPlayer(volume: c.volume, muted: c.isMuted, stream: c.streamInfo())
+        }
         skipSponsorIfNeeded()
 
         // Screen-time only accrues while video is genuinely playing — not paused, not
@@ -865,6 +1093,7 @@ struct MPVPlayerScreen: View {
     private func selectEmbeddedAudio(_ track: MPVTrack) {
         currentEmbeddedAudio = track.id
         holder.controller?.selectAudioTrack(id: track.id)
+        if let index = embeddedAudio.firstIndex(of: track) { onAudioTrackChosen?(index) }
         withAnimation { popup = nil }
         focus = .audio
         poke()
@@ -908,7 +1137,11 @@ struct MPVPlayerScreen: View {
             currentEmbeddedSub = nil
             currentCaption = "online-\(result.id)"
             holder.controller?.addSubtitle(file)
+            noteExternal(ExternalSubtitleInfo(id: "os\(result.id)", title: "\(result.languageName) — \(result.subtitle)",
+                                              language: result.language), file)
             onSubtitleChosen?(result.id, result.language)
+            // A different file brings its own timing.
+            if subtitleDelay != 0 { setSubtitleDelay(0) }
             withAnimation { popup = nil }
             focus = .subtitles
             poke()
@@ -929,13 +1162,20 @@ struct MPVPlayerScreen: View {
     private func setSubtitleDelay(_ value: Double) {
         subtitleDelay = (value * 10).rounded() / 10     // keep it to one decimal
         holder.controller?.subtitleDelay = subtitleDelay
+        onSubtitleDelayChanged?(subtitleDelay)
         poke()      // keep the controls up while adjusting
     }
 
     private func selectEmbeddedSub(_ track: MPVTrack) {
         currentEmbeddedSub = track.id
+        currentExternal = nil
         currentCaption = "off"      // an embedded track and an external file are exclusive
         holder.controller?.selectSubtitleTrack(id: track.id)
+        if let index = embeddedSubs.firstIndex(of: track) {
+            onSubtitleTrackChosen?(index, track.language)
+            // A different track brings its own timing.
+            if subtitleDelay != 0 { setSubtitleDelay(0) }
+        }
         withAnimation { popup = nil }
         focus = .subtitles
         poke()
@@ -966,9 +1206,17 @@ struct MPVPlayerScreen: View {
         embeddedTracks = holder.controller?.tracks() ?? []
         currentEmbeddedAudio = embeddedAudio.first(where: \.isSelected)?.id
         currentEmbeddedSub = embeddedSubs.first(where: \.isSelected)?.id
+        // The audio track chosen for this item before, here or on another screen.
+        if let index = rememberedAudioTrack, embeddedAudio.indices.contains(index) {
+            currentEmbeddedAudio = embeddedAudio[index].id
+            holder.controller?.selectAudioTrack(id: embeddedAudio[index].id)
+            FTLog("tracks: remembered audio \(index): \(embeddedAudio[index].displayName)")
+        }
         fileLoaded = true
+        // The timing kept with the item (or set before a reload).
+        if subtitleDelay != 0 { holder.controller?.subtitleDelay = subtitleDelay }
         // A subtitle chosen for this item before wins over picking one by language.
-        if !applyExternalSubtitle() { autoSelectSubtitleLanguage() }
+        if !applyRememberedSubtitleTrack(), !applyExternalSubtitle() { autoSelectSubtitleLanguage() }
         if !embeddedTracks.isEmpty {
             FTLog("mpv: \(embeddedAudio.count) audio, \(embeddedSubs.count) subtitle track(s) in file")
         }
@@ -989,13 +1237,24 @@ struct MPVPlayerScreen: View {
         }
     }
 
+    /// Turns on the file's own subtitle track remembered for this item.
+    private func applyRememberedSubtitleTrack() -> Bool {
+        guard let index = rememberedSubtitleTrack, embeddedSubs.indices.contains(index),
+              currentCaption == "off" else { return false }
+        currentEmbeddedSub = embeddedSubs[index].id
+        holder.controller?.selectSubtitleTrack(id: embeddedSubs[index].id)
+        FTLog("tracks: remembered subtitle \(index): \(embeddedSubs[index].displayName)")
+        return true
+    }
+
     /// Loads the remembered subtitle, if there is one and nothing else was chosen.
     @discardableResult
-    private func applyExternalSubtitle() -> Bool {
-        guard fileLoaded, let externalSubtitle, currentCaption == "off" else { return false }
+    private func applyExternalSubtitle(_ file: URL? = nil) -> Bool {
+        guard fileLoaded, let file = file ?? externalSubtitleFile, currentCaption == "off" else { return false }
         currentEmbeddedSub = nil
         currentCaption = "remembered"
-        holder.controller?.addSubtitle(externalSubtitle)
+        holder.controller?.addSubtitle(file)
+        if let info = externalSubtitleInfo { noteExternal(info, file) }
         return true
     }
 
@@ -1007,6 +1266,7 @@ struct MPVPlayerScreen: View {
     }
 
     private func selectCaption(_ c: Caption?) {
+        currentExternal = nil
         if let c {
             currentCaption = c.id
             holder.controller?.addSubtitle(c.url)

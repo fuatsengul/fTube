@@ -186,6 +186,19 @@ struct RootTabView: View {
                 coordinator.play(Video(id: id, title: "Autoplay Test", author: "", authorID: "", lengthSeconds: 0))
             }
             syncRemoteServer()
+            // Torrents sent from the web page start by themselves once ready — unless something
+            // is already playing, in which case they wait in the banner.
+            let coordinator = self.coordinator
+            let settings = self.settings
+            queue?.onAutoPlay = { [weak queue] item in
+                guard let queue, coordinator.session == nil, coordinator.torrent == nil else { return }
+                queue.play(item, coordinator: coordinator, torrServerURL: settings.torrServerURL)
+            }
+            // A command from the web page that switched profiles arrives before this view does.
+            if let request = remote.request {
+                remote.request = nil
+                Task { await playRemote(request) }
+            }
             coordinator.dropTorrentOnServer = { hash in
                 guard let api = TorrServerAPI(urlString: settings.torrServerURL) else { return }
                 Task.detached { await api.remove(hash: hash) }
@@ -232,7 +245,8 @@ struct RootTabView: View {
         case let .youtube(videoID, startSeconds):
             await playRemoteVideo(videoID, startSeconds: startSeconds, incognito: request.incognito)
         case let .magnet(magnet):
-            await playRemoteMagnet(magnet, incognito: request.incognito)
+            await playRemoteMagnet(magnet, incognito: request.incognito, title: request.title,
+                                   autoPlay: request.autoPlay)
         }
     }
 
@@ -291,11 +305,13 @@ struct RootTabView: View {
 
     /// Queues a pushed magnet rather than blocking on it. Finding peers and fetching
     /// metadata can take most a minute, so it prepares behind the banner while you carry on.
-    private func playRemoteMagnet(_ magnet: String, incognito: Bool) async {
+    private func playRemoteMagnet(_ magnet: String, incognito: Bool, title: String?, autoPlay: Bool) async {
         guard let api = TorrServerAPI(urlString: settings.torrServerURL) else {
             coordinator.showRemoteStatus("Torrent streaming isn't set up in Options.", isError: true)
             return
         }
-        queue?.enqueue(magnet: magnet, api: api, incognito: incognito)
+        queue?.enqueue(magnet: magnet, api: api, title: title ?? "Torrent", incognito: incognito,
+                       autoPlay: autoPlay)
+        if autoPlay { coordinator.showRemoteStatus("Preparing “\(title ?? "torrent")” — it starts when ready") }
     }
 }
