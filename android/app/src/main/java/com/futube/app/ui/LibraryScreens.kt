@@ -1,11 +1,7 @@
 package com.futube.app.ui
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,6 +21,7 @@ fun SavedScreen(c: AppContainer) {
             CategoryItem("saved", "Saved", "bookmark.fill"),
             CategoryItem("liked", "Liked", "hand.thumbsup.fill"),
         ))),
+        heading = "Library",
         selection = models.savedFilter,
         onSelect = { models.savedFilter = it },
     ) { id ->
@@ -39,7 +36,7 @@ fun SavedScreen(c: AppContainer) {
                     modifier = Modifier.padding(bottom = 60.pt),
                 )
             } else {
-                VideoGrid(items, c, chromeTop = 0) { c.coordinator.play(it) }
+                VideoGrid(items, c, chromeTop = 0, focusMemory = models.savedFocus, focusKey = id) { c.coordinator.play(it) }
             }
         }
     }
@@ -75,7 +72,15 @@ fun HistoryScreen(c: AppContainer) {
 
     CategoryLayout(
         sections = listOf(CategorySection(null, HistoryFilter.entries.map { CategoryItem(it.name, it.title, it.symbol) })),
+        heading = "History",
         selection = models.historyFilter,
+        footer = {
+            if (library.history.isNotEmpty()) {
+                VSpace(26)
+                CardButton("Clear history", symbol = "trash", destructive = true, fontSize = 23,
+                    onClick = { confirmClear = true })
+            }
+        },
         onSelect = { models.historyFilter = it },
     ) { id ->
         val period = HistoryFilter.valueOf(id)
@@ -84,23 +89,16 @@ fun HistoryScreen(c: AppContainer) {
             library.history.filter { (library.watchedDates[it.id] ?: return@filter false) >= cutoff }
         } ?: library.history
 
-        Column(Modifier.fillMaxSize().padding(top = TOP_CHROME.pt)) {
-            if (items.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().padding(start = 50.pt, end = (50 + SAFE_X).pt, top = 20.pt), horizontalArrangement = Arrangement.End) {
-                    CardButton("Clear", symbol = "trash", destructive = true, onClick = { confirmClear = true })
-                }
-            }
-            Box(Modifier.weight(1f)) {
-                if (items.isEmpty()) {
-                    StatusView(
-                        period.symbol,
-                        if (library.history.isEmpty()) "No history yet" else "Nothing in this period",
-                        if (library.history.isEmpty()) "Videos you watch will appear here." else "Try a longer period from the menu.",
-                        modifier = Modifier.padding(bottom = 60.pt),
-                    )
-                } else {
-                    VideoGrid(items, c, chromeTop = 0, focusMemory = models.historyFocus, focusKey = id) { c.coordinator.play(it) }
-                }
+        Box(Modifier.fillMaxSize().padding(top = TOP_CHROME.pt)) {
+            if (items.isEmpty()) {
+                StatusView(
+                    period.symbol,
+                    if (library.history.isEmpty()) "No history yet" else "Nothing in this period",
+                    if (library.history.isEmpty()) "Videos you watch will appear here." else "Try a longer period from the menu.",
+                    modifier = Modifier.padding(bottom = 60.pt),
+                )
+            } else {
+                VideoGrid(items, c, chromeTop = 0, focusMemory = models.historyFocus, focusKey = id) { c.coordinator.play(it) }
             }
         }
     }

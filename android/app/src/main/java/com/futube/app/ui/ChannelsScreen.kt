@@ -56,14 +56,14 @@ fun ChannelsScreen(c: AppContainer) {
     var menuFor by remember { mutableStateOf<Channel?>(null) }
 
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader("Channels")
+        ScreenHeader(if (isChild) "My channels" else "Following")
         if (channels.isEmpty()) {
             StatusView(
                 "person.2", "No channels yet",
                 if (isChild) "A grown-up can add channels in Options → Parental Controls."
                 else "Follow a channel from any video (long-press → Follow) and it'll appear here.",
                 // Centred above tvOS's 60 pt bottom safe area.
-                modifier = Modifier.padding(bottom = 60.pt),
+                modifier = Modifier.padding(bottom = 60.pt), openMenu = LocalScreenModels.current.openMenu,
             )
         } else {
             LazyVerticalGrid(
@@ -152,7 +152,7 @@ fun ChannelTile(
                 channel.name,
                 fontSize = 26.ptSp, lineHeight = 31.ptSp,
                 fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (focused) Color.White else Color.White.copy(alpha = 0.65f),
+                color = if (focused) Color.White else FColors.secondary,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                 modifier = Modifier.width((diameter + 50).pt).height(62.pt),
             )
@@ -213,7 +213,7 @@ fun ChannelVideosScreen(c: AppContainer, channel: Channel, onClose: () -> Unit) 
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color.Black)) {
+    Column(Modifier.fillMaxSize().backdrop()) {
         ScreenHeader(channel.name, top = 60) {
             if (!isChild) {
                 val following = library.isFollowing(channel.id)

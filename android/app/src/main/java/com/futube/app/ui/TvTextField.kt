@@ -100,7 +100,7 @@ fun TvTextField(
                 Modifier
                     .fillMaxWidth()
                     .clip(shape)
-                    .background(if (focused) Color.White else Color.White.copy(alpha = 0.10f))
+                    .background(if (focused) Color.White else FColors.panel)
                     .padding(horizontal = 26.pt, vertical = 18.pt),
                 contentAlignment = Alignment.CenterStart,
             ) {

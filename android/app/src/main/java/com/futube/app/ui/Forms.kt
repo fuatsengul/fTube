@@ -32,7 +32,7 @@ import androidx.tv.material3.Text
  */
 
 private val RowShape @Composable get() = RoundedCornerShape(16.pt)
-private val RowFill = Color.White.copy(alpha = 0.10f)
+private val RowFill = FColors.panel
 
 /** A scrolling form page inside a category layout's content area. */
 @Composable
@@ -41,7 +41,7 @@ fun FormPage(content: @Composable ColumnScope.() -> Unit) {
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(top = (TOP_CHROME + 11).pt, end = SAFE_X.pt, bottom = 60.pt),
+            .padding(top = 22.pt, start = 40.pt, end = SAFE_X.pt, bottom = 60.pt),
         verticalArrangement = Arrangement.spacedBy(12.pt),
         content = content,
     )
@@ -52,10 +52,7 @@ fun FormPage(content: @Composable ColumnScope.() -> Unit) {
 fun FormSection(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().padding(bottom = 28.pt), verticalArrangement = Arrangement.spacedBy(12.pt)) {
         if (title != null) {
-            Text(
-                title.uppercase(), fontSize = TvFont.caption.ptSp, fontWeight = FontWeight.Medium,
-                color = Color.White.copy(alpha = 0.35f), modifier = Modifier.padding(start = 20.pt),
-            )
+            SectionLabel(title, Modifier.padding(start = 20.pt))
         }
         content()
     }
@@ -92,7 +89,7 @@ fun FormInfo(title: String, value: String? = null, symbol: String? = null, tint:
             .fillMaxWidth()
             .heightIn(min = 66.pt)
             .clip(RowShape)
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(FColors.panel.copy(.65f))
             .padding(horizontal = 20.pt, vertical = 14.pt),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.pt),

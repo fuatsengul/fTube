@@ -84,7 +84,7 @@ fun SleepingAnimalView(onClose: (() -> Unit)? = null) {
         0f, 1f, infiniteRepeatable(tween(2200), RepeatMode.Reverse), label = "breathe",
     )
     Box(
-        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF171A38), Color.Black))),
+        Modifier.fillMaxSize().background(FColors.backdrop),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(34.pt)) {

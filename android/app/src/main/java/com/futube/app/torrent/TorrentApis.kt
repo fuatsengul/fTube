@@ -5,6 +5,11 @@ import com.futube.app.data.AppSettings
 import com.futube.app.data.Library
 import com.futube.app.data.ServerUrl
 import com.futube.app.data.StoreJson
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -38,6 +43,9 @@ class TorrServerApi(http: OkHttpClient, val baseUrl: String) {
     private val http = http.newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
 
     data class Torrent(val hash: String, val name: String, val files: List<TorrentFile>) {
+        fun videoFor(index: Int?): TorrentFile? =
+            if (index == null) primaryVideo else files.firstOrNull { it.id == index && it.isVideo }
+
         val primaryVideo: TorrentFile? get() = files.filter { it.isVideo && !it.looksLikeSample }.maxByOrNull { it.lengthBytes }
     }
 
@@ -172,11 +180,27 @@ class TorrServerApi(http: OkHttpClient, val baseUrl: String) {
 
 // region Prowlarr
 
-/** Searches whatever indexers Prowlarr has configured. */
-class ProwlarrApi(http: OkHttpClient, private val baseUrl: String, private val apiKey: String) {
-    private val http = http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
+data class ReleaseResults(val releases: List<TorrentRelease>, val incomplete: Boolean)
 
-    @Serializable private data class IndexerDto(val name: String, val enable: Boolean? = null)
+class SearchFailure(message: String) : IOException(message)
+
+class ProwlarrApi(
+    http: OkHttpClient, private val baseUrl: String, private val apiKey: String,
+    private val budgetMs: Long = 15_000, private val settleMs: Long = 1_200,
+) {
+    private val http = http.newBuilder().callTimeout(budgetMs, TimeUnit.MILLISECONDS).build()
+
+    @Serializable private data class Capabilities(val categories: List<CategoryDto> = emptyList())
+    @Serializable private data class IndexerDto(
+        val name: String, val enable: Boolean = true, val id: Int? = null,
+        val protocol: String = "torrent", val capabilities: Capabilities? = null,
+    ) {
+        fun supports(categories: List<Int>): Boolean {
+            val bands = capabilities?.categories.orEmpty().mapNotNull { it.id }
+                .filter { it in 1000..99999 }.map { it / 1000 * 1000 }
+            return bands.isEmpty() || bands.any { it in categories }
+        }
+    }
     @Serializable private data class CategoryDto(val id: Int? = null)
     @Serializable private data class ReleaseDto(
         val title: String? = null, val indexer: String? = null, val size: Long? = null,
@@ -184,22 +208,75 @@ class ProwlarrApi(http: OkHttpClient, private val baseUrl: String, private val a
         val magnetUrl: String? = null, val infoHash: String? = null, val categories: List<CategoryDto>? = null,
     )
 
-    suspend fun indexers(): List<String> =
+    private suspend fun enabled() =
         StoreJson.decodeFromString(ListSerializer(IndexerDto.serializer()), get("api/v1/indexer"))
-            .filter { it.enable ?: true }.map { it.name }
+            .filter { it.enable && it.protocol.equals("torrent", ignoreCase = true) }
 
-    suspend fun search(query: String, categories: List<Int> = listOf(MOVIES, TV), limit: Int = 100): List<TorrentRelease> {
+    suspend fun indexers(): List<String> = withContext(Dispatchers.IO) { enabled().map { it.name } }
+
+    // One slow indexer holds up Prowlarr's combined search. Ask separately and give
+    // other sources a short window to join the first usable answer.
+    suspend fun search(
+        query: String, categories: List<Int> = listOf(MOVIES, TV), limit: Int = 100, waitForAll: Boolean = false,
+    ): ReleaseResults =
+        withContext(Dispatchers.IO) {
+            val hits = mutableListOf<TorrentRelease>()
+            var completed = 0
+            var expected = 0
+            var failure: Throwable? = null
+            withTimeoutOrNull(budgetMs) {
+                val list = try {
+                    withTimeoutOrNull(2_500) { enabled() }
+                } catch (e: CancellationException) { throw e }
+                catch (e: SearchFailure) { throw e }
+                catch (_: Exception) { null }
+                // Some installations only expose the combined search endpoint.
+                val ids = list?.filter { it.supports(categories) }?.map { it.id }?.distinct()
+                if (ids?.isEmpty() == true) throw SearchFailure("No enabled indexer supports this category.")
+                val sources = if (ids == null || null in ids) listOf(null) else ids
+                expected = sources.size
+                val answers = Channel<Result<List<TorrentRelease>>>(expected)
+                val jobs = sources.map { id ->
+                    launch {
+                        val result = try { Result.success(queryOne(query, categories, limit, id)) }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { Result.failure(e) }
+                        answers.send(result)
+                    }
+                }
+                suspend fun collectOne() {
+                    answers.receive().fold({ hits.addAll(it) }, { failure = it })
+                    completed++
+                }
+                try {
+                    while (completed < expected && (hits.isEmpty() || waitForAll)) collectOne()
+                    if (completed < expected) withTimeoutOrNull(settleMs) {
+                        while (completed < expected) collectOne()
+                    }
+                } finally {
+                    jobs.forEach { it.cancel() }
+                }
+            }
+            if (hits.isEmpty()) {
+                if (completed < expected || expected == 0) throw SearchFailure("Search timed out. Check Prowlarr or try again.")
+                failure?.let { error ->
+                    if (error is SearchFailure) throw error
+                    throw SearchFailure("An indexer failed. Check Prowlarr or try again.")
+                }
+            }
+            ReleaseResults(hits.sortedByDescending { it.seeders }.distinctBy { it.id }.take(limit),
+                completed < expected || failure != null)
+        }
+
+    private suspend fun queryOne(query: String, categories: List<Int>, limit: Int, id: Int?): List<TorrentRelease> {
         val params = mutableListOf("query" to query, "type" to "search", "limit" to limit.toString())
+        if (id != null) params += "indexerIds" to id.toString()
         categories.forEach { params += "categories" to it.toString() }
         val results = StoreJson.decodeFromString(ListSerializer(ReleaseDto.serializer()), get("api/v1/search", params))
-        val wanted = categories.toSet()
-        return results.mapNotNull { it.toRelease() }
-            .filter { it.magnet.isNotEmpty() }
-            .filter { r ->
-                val bands = r.categoryIds.map { (it / 1000) * 1000 }.toSet()
-                if (ADULT in bands) false else bands.isEmpty() || bands.any { it in wanted }
-            }
-            .sortedByDescending { it.seeders }
+        return results.mapNotNull { it.toRelease() }.filter { r ->
+            val bands = r.categoryIds.map { it / 1000 * 1000 }
+            ADULT !in bands && (bands.isEmpty() || bands.any { it in categories })
+        }
     }
 
     private fun ReleaseDto.toRelease(): TorrentRelease? {
@@ -211,7 +288,7 @@ class ProwlarrApi(http: OkHttpClient, private val baseUrl: String, private val a
             else -> return null
         }
         return TorrentRelease(
-            id = infoHash ?: guid ?: title, title = title, indexer = indexer ?: "Unknown",
+            id = infoHash?.takeIf { it.isNotBlank() }?.lowercase() ?: guid?.takeIf { it.isNotBlank() } ?: magnet, title = title, indexer = indexer ?: "Unknown",
             sizeBytes = size ?: 0, seeders = seeders ?: 0, leechers = leechers ?: 0, magnet = magnet,
             categoryIds = categories.orEmpty().mapNotNull { it.id },
         )
@@ -223,10 +300,23 @@ class ProwlarrApi(http: OkHttpClient, private val baseUrl: String, private val a
             query.forEach { (k, v) -> addQueryParameter(k, v) }
         }.build()
         val request = Request.Builder().url(url).header("X-Api-Key", apiKey).header("Accept", "application/json").build()
-        http.newCall(request).execute().use {
-            if (it.code == 401) throw IOException("Prowlarr rejected the API key.")
-            if (!it.isSuccessful) throw IOException("Prowlarr returned HTTP ${it.code}.")
-            it.body.string()
+        suspendCancellableCoroutine { continuation ->
+            val call = http.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: IOException) {
+                    continuation.resumeWith(Result.failure(e))
+                }
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    continuation.resumeWith(runCatching {
+                        response.use {
+                            if (it.code == 401 || it.code == 403) throw SearchFailure("Prowlarr rejected the API key.")
+                            if (!it.isSuccessful) throw IOException("Prowlarr returned HTTP ${it.code}.")
+                            it.body.string()
+                        }
+                    })
+                }
+            })
         }
     }
 

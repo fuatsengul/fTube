@@ -91,7 +91,7 @@ class TvRemote(private val sync: SyncEngine, private val profileId: () -> String
         val last = lastSent ?: return send()
         val elapsed = (System.currentTimeMillis() - last.at) / 1000.0
         val expected = if (last.paused || last.buffering) last.position else last.position + elapsed
-        val noticeable = paused != last.paused || abs(position - expected) > DRIFT || (last.duration <= 0 && duration > 0)
+        val noticeable = paused != last.paused || buffering != last.buffering || abs(position - expected) > DRIFT || (last.duration <= 0 && duration > 0)
         if (noticeable || (elapsed >= REFRESH && !paused)) send()
     }
 

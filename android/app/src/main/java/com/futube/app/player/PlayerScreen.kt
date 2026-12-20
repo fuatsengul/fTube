@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -147,6 +148,10 @@ fun PlayerScreen(c: AppContainer, session: PlaybackSession, onExit: () -> Unit) 
         if (video.isTorrent) { phase = Phase.Failed("This item plays through the torrent player."); return@LaunchedEffect }
         try {
             val details = api.videoDetails(video.id)
+            if (session.incognito && c.library.isBlocked(details.video)) {
+                phase = Phase.Failed("This video or channel is hidden on this profile.")
+                return@LaunchedEffect
+            }
             val caps = c.deviceCaps()
             val plan = StreamPlanner.plan(details, caps, settings.codec, settings.hdr, settings.preferredHeight)
             if (plan is PlaybackPlan.Unplayable) {
@@ -312,7 +317,7 @@ fun TorrentPlayerScreen(c: AppContainer, playback: TorrentPlayback, onExit: () -
         }
         val media = MediaItem.Builder().setUri(playback.url).setMediaId(ref.itemId)
             .setMediaMetadata(metadata(playback.title, "", null, anonymous = true)).build()
-        val start = library.resumePosition(ref.itemId) ?: 0.0
+        val start = playback.startAt?.takeIf { it.isFinite() && it > 0 } ?: library.resumePosition(ref.itemId) ?: 0.0
         controller.load(media, listOfNotNull(remembered), (start * 1000).toLong())
         remembered?.let { controller.selectText(it.id) }
         if (!playback.incognito) {
@@ -493,6 +498,7 @@ private fun PlayerChrome(
     val tickHandler by rememberUpdatedState(onTick)
     val progressHandler by rememberUpdatedState(onProgress)
 
+    var moving by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var popup by remember { mutableStateOf<Popup?>(null) }
     var scrubMode by remember { mutableStateOf(false) }
@@ -590,6 +596,12 @@ private fun PlayerChrome(
     // Player events.
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && !isLive && duration > 0) {
+                    currentTime = player.currentPosition / 1000.0
+                    progressHandler(currentTime, duration)
+                }
+            }
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE
                 if (state == Player.STATE_ENDED) exit()
@@ -679,7 +691,7 @@ private fun PlayerChrome(
     LaunchedEffect(hideTick) {
         if (hideTick == 0) return@LaunchedEffect
         delay(5000)
-        if (!isPaused && popup == null && !scrubMode && controlsVisible) hideControls()
+        if (!moving && !isPaused && popup == null && !scrubMode && controlsVisible) hideControls()
     }
     LaunchedEffect(Unit) { hideTick++; focus(Target.PLAY) }
     LaunchedEffect(book.toastTick) { if (sponsorToast != null) { delay(2000); sponsorToast = null } }
@@ -929,6 +941,19 @@ private fun PlayerChrome(
         }
     }
 
+    val destinationVideo = remote?.video?.takeIf { c.sync.isEnabled && c.profiles.current?.isChild == false }
+    if (moving && destinationVideo != null) {
+        MoveToTv(c, destinationVideo,
+            freeze = {
+                player.pause()
+                currentTime = player.currentPosition / 1000.0
+                if (!isLive) progressHandler(currentTime, duration)
+                currentTime
+            },
+            onDismiss = { moving = false; showControls() },
+            onMoved = { exit() })
+    }
+
     val audioChoices = controller.audioChoices
     val hasAudioChoice = audioChoices.size > 1
     val hasSubtitleChoice = textChoices.isNotEmpty() || canSearchSubtitles
@@ -1034,6 +1059,7 @@ private fun PlayerChrome(
                 showQuality = qualities.isNotEmpty(),
                 showAudio = hasAudioChoice,
                 showSubtitles = hasSubtitleChoice,
+                onMove = if (destinationVideo != null) ({ moving = true }) else null,
                 requesters = requesters,
                 onScrubberFocus = { scrubberFocused = it },
                 onScrubClick = { if (scrubMode) commitScrub() else enterScrub() },
@@ -1161,6 +1187,7 @@ private fun ControlBar(
     showQuality: Boolean,
     showAudio: Boolean,
     showSubtitles: Boolean,
+    onMove: (() -> Unit)?,
     requesters: Map<Target, FocusRequester>,
     onScrubberFocus: (Boolean) -> Unit,
     onScrubClick: () -> Unit,
@@ -1176,7 +1203,7 @@ private fun ControlBar(
     Column(
         modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.7f), Color.Black.copy(alpha = 0.95f))))
+            .background(Brush.verticalGradient(listOf(Color.Transparent, FColors.canvas.copy(alpha = 0.38f), FColors.canvas.copy(alpha = 0.78f), FColors.canvas.copy(alpha = 0.98f))))
             .padding(start = 80.pt, end = 80.pt, top = 170.pt, bottom = 66.pt),
         verticalArrangement = Arrangement.spacedBy(24.pt),
     ) {
@@ -1229,7 +1256,8 @@ private fun ControlBar(
             if (showAudio) CardButton("Audio", onClick = onAudio, modifier = Modifier.focusRequester(requesters.getValue(Target.AUDIO)), fontSize = TvFont.callout, horizontalPadding = 24)
             if (showSubtitles) CardButton("Subtitles", onClick = onSubtitles, modifier = Modifier.focusRequester(requesters.getValue(Target.SUBTITLES)), fontSize = TvFont.callout, horizontalPadding = 24)
             Spacer(Modifier.weight(1f))
-            Text(qualityLabel, fontSize = TvFont.callout.ptSp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (onMove != null) CardButton("Move to TV", onClick = onMove, symbol = "tv", fontSize = TvFont.callout, horizontalPadding = 24)
+            Text(qualityLabel, modifier = Modifier.widthIn(max = 350.pt), fontSize = TvFont.callout.ptSp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1243,7 +1271,7 @@ private fun ProgressBar(progress: Float, scrubMode: Boolean, hot: Boolean) {
         val y = (size.height - h) / 2
         val radius = CornerRadius(h / 2)
         drawRoundRect(Color.White.copy(alpha = if (hot) 0.3f else 0.22f), Offset(0f, y), Size(size.width, h), radius)
-        drawRoundRect(Color.White, Offset(0f, y), Size(maxOf(h, size.width * progress), h), radius)
+        drawRoundRect(FColors.highlight, Offset(0f, y), Size(maxOf(h, size.width * progress), h), radius)
         val k = knob.toPx()
         if (k > 0) {
             val cx = size.width * progress
@@ -1260,11 +1288,11 @@ private fun PopupCard(title: String, modifier: Modifier, content: @Composable ()
             .width(480.pt)
             .shadow(20.pt, RoundedCornerShape(22.pt))
             .clip(RoundedCornerShape(22.pt))
-            .background(Color(0xEB2C2C2E))
+            .background(FColors.glass)
             .padding(24.pt),
         verticalArrangement = Arrangement.spacedBy(8.pt),
     ) {
-        Text(title, fontSize = TvFont.headline.ptSp * 0.8f, fontWeight = FontWeight.SemiBold, color = FColors.secondary, modifier = Modifier.padding(bottom = 4.pt))
+        Text(title, fontSize = TvFont.headline.ptSp * 0.8f, fontWeight = FontWeight.SemiBold, color = FColors.highlight, modifier = Modifier.padding(bottom = 4.pt))
         // Focus stays in the menu until Back closes it.
         Column(
             Modifier.heightIn(max = 520.pt).verticalScroll(rememberScrollState())
@@ -1283,7 +1311,7 @@ private fun PopupRow(label: String, selected: Boolean, modifier: Modifier = Modi
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.pt))
-                .background(if (focused) Color.White else Color.White.copy(alpha = 0.06f))
+                .background(if (focused) Color.White else FColors.panel)
                 .padding(horizontal = 20.pt, vertical = 14.pt),
             verticalAlignment = Alignment.CenterVertically,
         ) {

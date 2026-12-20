@@ -200,6 +200,7 @@ fun SearchScreen(c: AppContainer) {
     LaunchedEffect(bar.focusTick) { if (bar.focusTick > 0) model.gridState.scrollToItem(0) }
 
     Column(Modifier.fillMaxSize().padding(top = TOP_CHROME.pt)) {
+        SectionLabel(if (isChild) "Your channels" else "YouTube", Modifier.padding(start = SAFE_X.pt, top = 20.pt, bottom = 18.pt))
         SearchBar(
             bar,
             query = model.query,
@@ -246,10 +247,11 @@ fun SearchScreen(c: AppContainer) {
                     model.isSearching -> "Searching…"
                     model.message != null -> model.message!!
                     isChild && c.profiles.approvedChannels.isEmpty() -> "A grown-up needs to approve some channels first,\nin Options → Parental Controls."
-                    model.query.isEmpty() -> if (isChild) "Find videos from your ${c.profiles.approvedChannels.size} channels." else "Search YouTube — no ads, no tracking."
+                    model.query.isEmpty() -> if (isChild) "Find videos from your ${c.profiles.approvedChannels.size} channels." else "Press OK to type a video title or channel name."
                     else -> "Nothing matches “${model.query.trim()}”."
                 }
-                SearchStatus(status)
+                if (model.isSearching) StatusView("magnifyingglass", status, isLoading = true)
+                else SearchStatus(status)
             }
         }
     }
@@ -365,7 +367,7 @@ fun SearchBar(
                         query.ifEmpty { placeholder },
                         fontSize = SEARCH_FONT.ptSp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = when {
-                            query.isEmpty() -> if (focused) Color.Black.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.35f)
+                            query.isEmpty() -> if (focused) Color.Black.copy(alpha = 0.60f) else FColors.secondary
                             focused -> Color.Black
                             else -> Color.White
                         },
@@ -381,7 +383,7 @@ fun SearchBar(
             FocusBox(onClick = { runCatching { voice.launch(voiceIntent) } }, focusedScale = 1.08f) { focused ->
                 Box(
                     Modifier.size(SEARCH_HEIGHT.pt).clip(CircleShape)
-                        .background(if (focused) Color.White else Color.White.copy(alpha = 0.10f)),
+                        .background(if (focused) Color.White else FColors.panel),
                     contentAlignment = Alignment.Center,
                 ) {
                     Symbol("mic.fill", 36.pt, if (focused) Color.Black else Color.White.copy(alpha = 0.7f))
@@ -399,12 +401,12 @@ private fun SearchPlatter(white: Boolean, content: @Composable RowScope.() -> Un
             .fillMaxWidth()
             .height(SEARCH_HEIGHT.pt)
             .clip(RoundedCornerShape(16.pt))
-            .background(if (white) Color.White else Color.White.copy(alpha = 0.10f))
+            .background(if (white) Color.White else FColors.panel)
             .padding(horizontal = 28.pt),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(20.pt),
     ) {
-        Symbol("magnifyingglass", 36.pt, if (white) Color.Black.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.45f))
+        Symbol("magnifyingglass", 36.pt, if (white) FColors.canvas else FColors.highlight)
         content()
     }
 }
@@ -488,7 +490,7 @@ fun SearchDivider() {
 fun SearchStatus(text: String) {
     Box(Modifier.fillMaxSize()) {
         Text(
-            text, fontSize = 30.ptSp, color = Color.White.copy(alpha = 0.6f), textAlign = TextAlign.Center,
+            text, fontSize = 30.ptSp, color = FColors.secondary, textAlign = TextAlign.Center,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 290.pt),
         )
     }
@@ -499,7 +501,7 @@ fun SearchStatus(text: String) {
 @Composable
 fun SectionHeader(title: String, modifier: Modifier = Modifier) {
     Text(
-        title, fontSize = 28.ptSp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.55f),
+        title, fontSize = 29.ptSp, fontWeight = FontWeight.SemiBold, color = FColors.highlight,
         modifier = modifier.padding(top = 20.pt, bottom = 8.pt),
     )
 }
@@ -511,7 +513,7 @@ fun RecentRow(term: String, onLongClick: () -> Unit, symbol: String = "clock.arr
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.pt))
-                .background(if (focused) Color.White else Color.White.copy(alpha = 0.06f))
+                .background(if (focused) Color.White else FColors.panel)
                 .padding(horizontal = 22.pt, vertical = 12.pt),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.pt),

@@ -34,7 +34,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.tv.material3.Text
 
-/** YouTube-style brand mark: a rounded black box with a white play glyph, then "fTube". */
+@Composable
+internal fun SectionLabel(label: String, modifier: Modifier = Modifier) {
+    Text(label.uppercase(), fontSize = 21.ptSp, lineHeight = 27.ptSp, fontWeight = FontWeight.Bold,
+        letterSpacing = 2.5.ptSp, color = FColors.highlight, maxLines = 1,
+        overflow = TextOverflow.Ellipsis, modifier = modifier)
+}
+
 @Composable
 fun FTubeLogo(height: Int = 44) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy((height * 0.34).pt)) {
@@ -42,10 +48,10 @@ fun FTubeLogo(height: Int = 44) {
             Modifier
                 .size((height * 1.42).pt, height.pt)
                 .clip(RoundedCornerShape((height * 0.3).pt))
-                .background(Color.Black)
+                .background(FColors.highlight)
                 .border(1.pt, Color.White.copy(alpha = 0.18f), RoundedCornerShape((height * 0.3).pt)),
             contentAlignment = Alignment.Center,
-        ) { Symbol("play.fill", (height * 0.62).pt, Color.White) }
+        ) { Symbol("play.fill", (height * 0.62).pt, FColors.canvas) }
         Text("fTube", fontSize = (height * 0.95).ptSp, fontWeight = FontWeight.Black, color = Color.White)
     }
 }
@@ -55,7 +61,7 @@ fun FTubeLogo(height: Int = 44) {
 fun Spinner(size: Int = 60, modifier: Modifier = Modifier) {
     CircularProgressIndicator(
         modifier = modifier.size(size.pt),
-        color = Color.White,
+        color = FColors.highlight,
         trackColor = Color.White.copy(alpha = 0.15f),
         strokeWidth = (size / 12f).pt,
     )
@@ -63,17 +69,23 @@ fun Spinner(size: Int = 60, modifier: Modifier = Modifier) {
 
 /** Standard placeholder for loading / empty / error states. */
 @Composable
-fun StatusView(symbol: String, title: String, message: String? = null, isLoading: Boolean = false, modifier: Modifier = Modifier) {
+fun StatusView(
+    symbol: String, title: String, message: String? = null, isLoading: Boolean = false,
+    modifier: Modifier = Modifier, openMenu: (() -> Unit)? = null,
+) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(20.pt)) {
-            if (isLoading) Spinner(70) else Symbol(symbol, 70.pt, FColors.secondary)
-            Text(title, fontSize = TvFont.title2.ptSp, fontWeight = FontWeight.SemiBold, color = Color.White, textAlign = TextAlign.Center)
+            if (isLoading) Spinner(70) else Box(
+                Modifier.size(102.pt).clip(CircleShape).background(FColors.panel), contentAlignment = Alignment.Center,
+            ) { Symbol(symbol, 54.pt, FColors.highlight) }
+            Text(title, fontSize = 46.ptSp, fontWeight = FontWeight.Bold, color = Color.White, textAlign = TextAlign.Center)
             if (message != null) {
                 Text(
                     message, fontSize = TvFont.body.ptSp, color = FColors.secondary, textAlign = TextAlign.Center,
                     modifier = Modifier.widthIn(max = 700.pt),
                 )
             }
+            if (openMenu != null) CardButton("Open menu", openMenu, symbol = "chevron.left")
         }
     }
 }
@@ -109,9 +121,10 @@ fun CardButton(
     fontSize: Int = 29,
     horizontalPadding: Int = 30,
     verticalPadding: Int = 14,
+    onLongClick: (() -> Unit)? = null,
     onFocus: ((Boolean) -> Unit)? = null,
 ) {
-    FocusBox(onClick = { if (enabled) onClick() }, modifier = modifier, focusedScale = 1.06f, onFocus = onFocus) { focused ->
+    FocusBox(onClick = { if (enabled) onClick() }, modifier = modifier, focusedScale = 1.06f, onLongClick = onLongClick, onFocus = onFocus) { focused ->
         val tint = when {
             !enabled -> Color.White.copy(alpha = 0.35f)
             focused -> if (destructive) Color(0xFFD70015) else Color.Black
@@ -120,8 +133,8 @@ fun CardButton(
         }
         Row(
             Modifier
-                .clip(RoundedCornerShape(12.pt))
-                .background(if (focused && enabled) Color.White else Color.White.copy(alpha = 0.12f))
+                .clip(RoundedCornerShape(16.pt))
+                .background(if (focused && enabled) Color.White else FColors.panel)
                 .padding(horizontal = horizontalPadding.pt, vertical = verticalPadding.pt),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.pt),

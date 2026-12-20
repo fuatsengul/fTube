@@ -58,7 +58,7 @@ import kotlinx.coroutines.launch
 val Profile.color: Color get() = FColors.palette(colorIndex)
 
 /** The dark backdrop of the profile screens. */
-val PickerBackdrop = Brush.verticalGradient(listOf(Color(0xFF1A1A1A), Color.Black))
+val PickerBackdrop = FColors.backdrop
 
 /** A PIN request: how to check the entered code, and what to do once it's accepted. */
 class PinPrompt(val title: String, val subtitle: String, val verify: (String) -> Boolean, val onSuccess: () -> Unit)
@@ -99,7 +99,7 @@ fun ProfilePicker(c: AppContainer, autoFocus: Boolean = true, onChosen: (() -> U
             VSpace(40)
             Text(
                 if (isEditing) "Manage Profiles" else "Who’s watching?",
-                fontSize = 46.ptSp, fontWeight = FontWeight.SemiBold, color = Color.White,
+                fontSize = 56.ptSp, fontWeight = FontWeight.Bold, color = Color.White,
             )
             Spacer(Modifier.weight(1f))
             key(revision) {
@@ -390,7 +390,7 @@ fun SelectableChip(
         Box(
             Modifier
                 .clip(shape)
-                .background(if (isSelected) Color.White else Color.White.copy(alpha = 0.12f))
+                .background(if (isSelected) Color.White else FColors.panel)
                 .then(if (focused) Modifier.border(5.pt, Color.White, shape) else Modifier),
         ) { content(if (isSelected) Color.Black else Color.White) }
     }
@@ -429,7 +429,7 @@ fun PinEntry(title: String, subtitle: String = "", onDismiss: () -> Unit, onSubm
         Column(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.92f))
+                .background(FColors.glass)
                 .onPreviewKeyEvent { e ->
                     val code = e.nativeKeyEvent.keyCode
                     val digit = when (code) {
@@ -483,7 +483,7 @@ private fun PadKey(label: String?, modifier: Modifier = Modifier, symbol: String
             Modifier
                 .size(84.pt)
                 .clip(RoundedCornerShape(16.pt))
-                .background(if (focused) Color.White else Color.White.copy(alpha = 0.12f)),
+                .background(if (focused) Color.White else FColors.panel),
             contentAlignment = Alignment.Center,
         ) {
             if (label != null) Text(label, fontSize = TvFont.headline.ptSp, fontWeight = FontWeight.Medium, color = tint)

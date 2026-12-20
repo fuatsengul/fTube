@@ -7,6 +7,11 @@ import com.futube.app.data.SyncSchema
 import com.futube.app.data.SyncSchema.HistoryValue
 import com.futube.app.data.Video
 import com.futube.app.data.carried
+import com.futube.app.data.RemoteCommand
+import com.futube.app.torrent.TorrServerApi
+import com.futube.app.torrent.TorrentFile
+import com.futube.app.data.canContinue
+import org.junit.Assert.assertFalse
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -16,6 +21,31 @@ import org.junit.Test
 class SyncTest {
     private fun video(id: String, related: List<Video> = emptyList()) =
         Video(id = id, title = id, author = "a", authorId = "c", lengthSeconds = 60, related = related)
+
+    @Test fun continueWatchingUsesResumeBoundaries() {
+        val v = video("v").copy(lengthSeconds = 600)
+        assertFalse(v.canContinue(null))
+        assertFalse(v.canContinue(19.9))
+        assertTrue(v.canContinue(20.0))
+        assertTrue(v.canContinue(555.0))
+        assertFalse(v.canContinue(555.1))
+        assertTrue(v.copy(lengthSeconds = 0).canContinue(300.0))
+        assertFalse(v.copy(isLive = true).canContinue(300.0))
+    }
+
+    @Test fun castUsesTheSelectedEpisode() {
+        val torrent = TorrServerApi.Torrent("hash", "Season", listOf(
+            TorrentFile(0, "Ep1.mkv", 100_000_000),
+            TorrentFile(1, "Ep2.mkv", 150_000_000),
+            TorrentFile(2, "sub.srt", 10_000),
+        ))
+        val command = StoreJson.decodeFromString(RemoteCommand.serializer(),
+            """{"id":"cast","kind":"magnet","fileIndex":0}""")
+        assertEquals(0, torrent.videoFor(command.fileIndex)?.id)
+        assertEquals(1, torrent.videoFor(null)?.id)
+        assertNull(torrent.videoFor(2))
+        assertNull(torrent.videoFor(3))
+    }
 
     @Test fun splitsProfileKeys() {
         assertEquals("p1" to "abc", SyncSchema.split("p1/abc"))

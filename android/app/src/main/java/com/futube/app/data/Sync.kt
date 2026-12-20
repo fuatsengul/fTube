@@ -52,9 +52,10 @@ data class SyncRecord(
 
 /** Where stores report their own changes. Remote changes are applied without coming back here. */
 interface SyncSink {
+    fun now(): Long = System.currentTimeMillis()
     /**
      * [at] is when the change happened, for last-writer-wins; null means now. [soon] asks for a
-     * quick push (a new profile, a saved video); frequent ticks like playback progress leave it
+     * quick push (a saved video or a resume point); frequent screen-time ticks leave it
      * off and ride the regular sync.
      */
     fun <T> put(ns: String, key: String, serializer: KSerializer<T>, value: T, at: Long? = null, soon: Boolean = true)
@@ -114,7 +115,7 @@ object SyncSchema {
     @Serializable data class ResumeValue(val seconds: Double)
     @Serializable data class SavedValue(val video: Video)
     @Serializable data class ChannelValue(val channel: Channel)
-    @Serializable data class FlagValue(val on: Boolean = true)
+    @Serializable data class FlagValue(val on: Boolean)
     @Serializable data class TermsValue(val terms: List<String>)
     @Serializable data class MinutesValue(val minutes: Int)
     @Serializable data class SecondsValue(val seconds: Double)
@@ -131,6 +132,7 @@ data class RemoteCommand(
     val kind: String,
     val videoId: String? = null,
     val magnet: String? = null,
+    val fileIndex: Int? = null,
     val title: String? = null,
     val profile: String? = null,
     val startSeconds: Double? = null,
@@ -163,8 +165,8 @@ data class SyncStatus(
  * Keeps this TV's profiles, libraries and screen time in step with the others through an
  * ftube-sync server. Local changes queue in an outbox (kept on disk, so they survive a restart
  * or the server being down) and go up with the next sync; each sync then pulls what changed
- * since the last one. While the app is in front it syncs every [INTERVAL_MS], and a couple of
- * seconds after a change that asks to go soon.
+ * since the last one. While the app is in front it syncs every [INTERVAL_MS], and shortly
+ * after a local change or a server notification.
  */
 class SyncEngine(
     context: Context,
@@ -192,6 +194,7 @@ class SyncEngine(
 
     private val outbox = LinkedHashMap<String, SyncRecord>()
     private val mutex = Mutex()
+    private val saveMutex = Mutex()
     private val wake = SignalChannel<Unit>(SignalChannel.CONFLATED)
     private var loop: Job? = null
     private var saveJob: Job? = null
@@ -211,7 +214,7 @@ class SyncEngine(
     private val serverUrl: String? get() = ServerUrl.parse(settings.syncUrl)
     val isEnabled: Boolean get() = serverUrl != null
 
-    fun now() = System.currentTimeMillis() + clockOffset
+    override fun now() = System.currentTimeMillis() + clockOffset
 
     // region Outbox
 
@@ -239,11 +242,12 @@ class SyncEngine(
         if (saveJob?.isActive == true) return
         saveJob = scope.launch {
             delay(1000)
+            saveJob = null
             saveOutbox()
         }
     }
 
-    private suspend fun saveOutbox() {
+    private suspend fun saveOutbox() = saveMutex.withLock {
         val snapshot = synchronized(outbox) { outbox.values.toList() }
         withContext(Dispatchers.IO) {
             runCatching {
@@ -291,6 +295,7 @@ class SyncEngine(
     fun serverChanged() {
         prefs.edit { remove(CURSOR_KEY); remove(JOINED_KEY) }
         status = SyncStatus(pending = outbox.size)
+        nameChanged()
         requestSync()
     }
 
@@ -303,6 +308,9 @@ class SyncEngine(
     private fun startListening() {
         if (commandLoop?.isActive == true) return
         commandLoop = scope.launch {
+            // Track hints separately from the durable cursor. If sync fails, the command
+            // connection must still wait for the next change instead of spinning.
+            var hint = prefs.getLong(CURSOR_KEY, 0)
             while (true) {
                 val url = serverUrl
                 if (url == null) {
@@ -310,7 +318,18 @@ class SyncEngine(
                     continue
                 }
                 try {
-                    pollCommands(url).forEach { cmd ->
+                    val response = pollCommands(url, hint)
+                    if (url != serverUrl) continue
+                    val next = response.syncSeq
+                    val changed = next != null && next != hint && next != prefs.getLong(CURSOR_KEY, 0)
+                    if (next != null) hint = next
+                    // A cast can arrive in the same poll as its resume point or even a
+                    // new profile. Finish the pull before the player reads the library.
+                    if (response.commands.any { it.kind == "youtube" || it.kind == "magnet" }) {
+                        syncNow()
+                        if (url != serverUrl) continue
+                    } else if (changed) requestSync()
+                    response.commands.forEach { cmd ->
                         Log.i(TAG, "command ${cmd.kind}")
                         runCatching { onCommand(cmd) }.onFailure { Log.w(TAG, "command failed", it) }
                     }
@@ -370,11 +389,12 @@ class SyncEngine(
 
     // endregion
 
-    @Serializable private data class CommandsResponse(val commands: List<RemoteCommand> = emptyList())
+    @Serializable private data class CommandsResponse(val commands: List<RemoteCommand> = emptyList(), val syncSeq: Long? = null)
 
-    private suspend fun pollCommands(url: String): List<RemoteCommand> = withContext(Dispatchers.IO) {
+    private suspend fun pollCommands(url: String, hint: Long): CommandsResponse = withContext(Dispatchers.IO) {
         val target = "$url/v1/commands".toHttpUrl().newBuilder()
             .addQueryParameter("device", deviceId)
+            .addQueryParameter("syncSeq", hint.toString())
             .addQueryParameter("name", settings.tvName.trim().ifEmpty { android.os.Build.MODEL })
             .addQueryParameter("model", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
             .build()
@@ -383,7 +403,7 @@ class SyncEngine(
             .build()
         http.newCall(request).execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-            StoreJson.decodeFromString(CommandsResponse.serializer(), r.body.string()).commands
+            StoreJson.decodeFromString(CommandsResponse.serializer(), r.body.string())
         }
     }
 
@@ -448,7 +468,8 @@ class SyncEngine(
             if (first) {
                 // Drop what went up, unless it changed again while we were away.
                 synchronized(outbox) { for (r in batch) if (outbox[r.id] == r) outbox.remove(r.id) }
-                saveOutbox()
+                if (batch.isNotEmpty()) saveOutbox()
+                apply(response.conflicts)
                 first = false
             }
             // This TV's own changes come back in the feed too; they're already applied here.
@@ -473,6 +494,7 @@ class SyncEngine(
     @Serializable private data class SyncRequest(val device: String, val since: Long, val changes: List<SyncRecord>)
     @Serializable private data class SyncResponse(
         val seq: Long, val now: Long, val accepted: Int = 0, val changes: List<SyncRecord> = emptyList(), val more: Boolean = false,
+        val conflicts: List<SyncRecord> = emptyList(),
     )
 
     private suspend fun post(url: String, since: Long, changes: List<SyncRecord>): SyncResponse = withContext(Dispatchers.IO) {
@@ -491,6 +513,41 @@ class SyncEngine(
             clockOffset = response.now - (sent + received) / 2
             prefs.edit { putLong(OFFSET_KEY, clockOffset) }
             response
+        }
+    }
+
+    /** Read the original poster metadata once when upgrading a TV with a title-only cache. */
+    suspend fun restoreArtwork(list: WatchList) = mutex.withLock {
+        val url = serverUrl ?: return@withLock
+        if (!list.needsArtwork || prefs.getString(JOINED_KEY, null) != url) return@withLock
+        val titles = mutableListOf<SyncRecord>()
+        var since = 0L
+        do {
+            val page = post(url, since, emptyList())
+            if (serverUrl != url) return@withLock
+            titles += page.changes.filter { it.ns == SyncSchema.MOVIE || it.ns == SyncSchema.SHOW }
+            since = page.seq
+        } while (page.more)
+        list.restoreArtwork(titles)
+    }
+
+    /** Relative household API paths, using this TV's existing sign-in. */
+    internal suspend fun household(path: String, payload: JsonObject? = null): String {
+        val url = serverUrl ?: throw IOException("Connect this TV in Options → Sync Across TVs.")
+        val token = settings.syncToken.trim()
+        return withContext(Dispatchers.IO) {
+            val request = okhttp3.Request.Builder().url("$url/api/$path").apply {
+                if (token.isNotEmpty()) header("Authorization", "Bearer $token")
+                if (payload != null) post(payload.toString().toRequestBody(JSON))
+            }.build()
+            http.newCall(request).execute().use { r ->
+                if (!r.isSuccessful) throw IOException(when (r.code) {
+                    401, 403 -> "Check the token in Options → Sync Across TVs."
+                    409 -> if (path.startsWith("tmdb/")) "Add a TMDb key in Options to browse titles." else "That TV is offline. Open fTube there first."
+                    else -> "Server returned HTTP ${r.code}. Try again."
+                })
+                r.body.string()
+            }
         }
     }
 
@@ -517,7 +574,7 @@ class SyncEngine(
         const val JOINED_KEY = "joinedServer"
         const val OFFSET_KEY = "clockOffset"
         const val INTERVAL_MS = 20_000L
-        const val DEBOUNCE_MS = 1_500L
+        const val DEBOUNCE_MS = 350L
         val JSON = "application/json".toMediaType()
     }
 }

@@ -355,11 +355,21 @@ func (s *server) handleCommands(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "device missing", http.StatusBadRequest)
 		return
 	}
-	cmds := s.devices.Poll(id, trim(q.Get("name"), 60), trim(q.Get("model"), 60), 25*time.Second, r.Context().Done())
+	cmds := s.devices.Poll(id, trim(q.Get("name"), 60), trim(q.Get("model"), 60), 25*time.Second, r.Context().Done(), s.libraryWake(r))
 	if cmds == nil {
 		cmds = []Command{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"commands": cmds})
+	_, seq := s.store.Stats()
+	writeJSON(w, http.StatusOK, map[string]any{"commands": cmds, "syncSeq": seq})
+}
+
+// New clients opt in on their existing long poll. Older clients keep the old cadence.
+func (s *server) libraryWake(r *http.Request) <-chan struct{} {
+	since, err := strconv.ParseInt(r.URL.Query().Get("syncSeq"), 10, 64)
+	if err != nil || since < 0 {
+		return nil
+	}
+	return s.store.Watch(since)
 }
 
 func trim(s string, n int) string {
@@ -400,11 +410,12 @@ func (s *server) handleNowPlaying(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("since"); v != "" {
 		if since, err := strconv.ParseUint(v, 10, 64); err == nil {
-			s.devices.Wait(since, 25*time.Second, r.Context().Done())
+			s.devices.Wait(since, 25*time.Second, r.Context().Done(), s.libraryWake(r))
 		}
 	}
 	list, version := s.devices.List()
-	writeJSON(w, http.StatusOK, map[string]any{"devices": list, "version": version, "now": time.Now().UnixMilli()})
+	_, seq := s.store.Stats()
+	writeJSON(w, http.StatusOK, map[string]any{"devices": list, "syncSeq": seq, "version": version, "now": time.Now().UnixMilli()})
 }
 
 var controlActions = map[string]bool{"play": true, "pause": true, "toggle": true, "seek": true, "skip": true, "stop": true,
@@ -462,7 +473,7 @@ func (s *server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	} else {
 		switch {
 		case cmd.Kind == "youtube" && regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`).MatchString(cmd.VideoID):
-		case cmd.Kind == "magnet" && strings.HasPrefix(cmd.Magnet, "magnet:"):
+		case cmd.Kind == "magnet" && strings.HasPrefix(cmd.Magnet, "magnet:") && (cmd.FileIndex == nil || (*cmd.FileIndex >= 0 && *cmd.FileIndex <= math.MaxInt32)):
 		default:
 			apiError(w, http.StatusBadRequest, "Nothing playable in that.")
 			return

@@ -20,6 +20,14 @@ mid-video, or the other way round: both write the same history and resume points
 Sign in with the sync token, or open `http://<host>:3100/#token=<token>` once on a phone.
 On an iPhone, "Add to Home Screen" makes it an app of its own (full screen, its own icon).
 
+On movie pages, **Watch trailer** plays a linked YouTube trailer locally through Invidious.
+**Find trailers** or **More trailers** lets adults choose a search result. Trailer plays
+stay out of history and Continue Watching. Movie and show pages label IMDb scores and show
+the first available certification from Sweden, the US or the UK. For Rotten Tomatoes
+critics' scores, the owner can add a personal [MDBList API key](https://docs.mdblist.com/docs/api)
+in **Settings → Keys** or on the TV in **Options → Ratings**. The server sends the title type
+and TMDb ID when fetching scores for a details page. No key means no MDBList requests.
+
 It is one static Go binary with no dependencies. Data is a JSON snapshot plus an append-only
 journal in one directory: a household's worth is a few MB.
 
@@ -107,12 +115,24 @@ The server first applies `changes`, then returns up to 2000 records with `seq > 
 first. Next time, send the returned `seq` as `since`, and repeat while `more` is true.
 `GET /v1/status` reports the record count and latest seq without a token.
 
+If a local write loses to a record at or before the cursor, the response can include
+`conflicts` containing the winning records, including deletions. This lets a client correct
+a pending edit even if it already passed that record while pulling another page.
+
+### Live updates
+
+Google TV and the web page send the last known `syncSeq` on their existing long polls
+(`/v1/commands` and `/api/devices`). A committed batch wakes those requests and the
+response includes the current `syncSeq`. This is a hint to call `/v1/sync`. Only the sync
+response advances the client's cursor. Clients without the parameter keep their original
+polling behavior. Update the server first, then the Google TV apps. No migration is needed.
+
 How the TVs use it:
 
 - **Outbox.** Each local change is queued in a file-backed outbox and pushed on the next sync.
-  A sync runs every 20 s while the app is open, 1.5 s after a change that matters, and when the
-  app goes to the background. Incoming records whose key still waits in the outbox are skipped,
-  because the local version is newer.
+  Google TV batches changes for 350 ms, syncs when the app backgrounds and checks every
+  20 s as a fallback. It also syncs before handling a play command. Pending local edits stay
+  visible until the server responds.
 - **Joining.** The first sync with a server pulls everything first. A fresh TV's untouched
   default profiles ("Profile 1", "Profile 2", "Kids", never used) are dropped. A local profile
   with the same name and kind as a family profile is merged into it. The TV then uploads what
@@ -124,8 +144,17 @@ How the TVs use it:
 
 The page in `web/` is built into the binary. It is a sync client itself (each browser has
 its own device id, `web-…`): it reads and writes the same records as the TVs through
-`/v1/sync`. To work on it without
-rebuilding, run `./ftube-sync -web ./web` and it serves the files from disk.
+`/v1/sync`. The sync button in the header shows connection problems and retries on click.
+Failed edits stay in memory while the tab is open. The page retries when connectivity returns
+and checks every 15 s while visible. Keep the tab open until changes are synced.
+
+Searches submitted on the web under YouTube and Torrents appear on Google TV under the
+same profile and tab. Remove a term with × on the web or a long press on TV. Each list
+keeps 20 terms. **History → In progress** shows all resumable items. Resetting playback
+position only clears the resume point.
+
+To work on the page without rebuilding, run `./ftube-sync -web ./web` to serve files from disk.
+Run `go test ./...` for server tests and `node --test web_sync_test.mjs` for web client tests.
 
 Searches go through the server so the API keys never reach the browser. All of these need
 the Bearer token, and use the household settings (`setting/serverURL`, `prowlarrURL`,
@@ -142,7 +171,7 @@ GET  /api/torrents/resolve?id=              {magnet, infoHash} for a release tha
 GET  /api/tmdb/<path>?query=&page=…         TMDb, read-only paths only
 GET  /api/devices[?since=<version>]         TVs: {devices: [{id, name, model, lastSeen, online, playing?}], version, now};
                                             with since, waits up to 25 s for a change (the page's live list)
-POST /api/devices/<id>/play                 {kind: "youtube"|"magnet", videoId|magnet, title?, profile?, startSeconds?, media?}
+POST /api/devices/<id>/play                 {kind: "youtube"|"magnet", videoId|magnet, title?, profile?, startSeconds?, fileIndex?, media?}
 POST /api/devices/<id>/control              {action: play|pause|toggle|seek|skip|stop, seconds?}  (seek: to, skip: by)
                                             {action: audio|subtitle|quality, track}  (an id from the TV's tracks)
                                             {action: delay, seconds}  (subtitle timing, absolute)
@@ -342,7 +371,9 @@ Other files still go to the `<video>` directly, and an MKV whose video a browser
 The player writes history when playback starts and a resume point every 10 s (not in the
 first 20 s or last 45 s, like the TVs), and counts a kid's screen time as its own device.
 "Play on TV" from the player sends YouTube with `startSeconds`; a torrent's resume point is
-synced first and the TV picks it up.
+synced first and the TV picks it up. For a multi-file torrent the page also sends
+`fileIndex` so Google TV opens the selected file. With no index it chooses the largest
+non-sample video.
 
 The page is a PWA (`manifest.webmanifest`, icons in `web/icons/`). There's no service worker:
 browsers only allow one over HTTPS. Over plain HTTP, iOS still opens a Home Screen copy full

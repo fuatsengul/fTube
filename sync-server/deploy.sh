@@ -65,7 +65,8 @@ token = os.environ["FTUBE_SYNC_TOKEN"]
 names = {"provisionServerURL": "serverURL", "provisionTorrServerURL": "torrServerURL",
          "provisionProwlarrURL": "prowlarrURL", "provisionProwlarrKey": "prowlarrAPIKey",
          "provisionOpenSubtitlesKey": "openSubtitlesAPIKey", "provisionOpenSubtitlesUser": "openSubtitlesUsername",
-         "provisionOpenSubtitlesPassword": "openSubtitlesPassword", "provisionTMDbKey": "tmdbAPIKey"}
+         "provisionOpenSubtitlesPassword": "openSubtitlesPassword", "provisionTMDbKey": "tmdbAPIKey",
+         "provisionMDBListKey": "mdbListAPIKey"}
 changes = []
 for line in open(env):
     key, _, value = line.strip().partition("=")

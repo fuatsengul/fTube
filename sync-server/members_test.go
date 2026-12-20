@@ -193,7 +193,7 @@ func TestMemberTVs(t *testing.T) {
 	}
 	// A member's play command goes out as their own profile.
 	done := make(chan []Command, 1)
-	go func() { done <- s.devices.Poll("tv1", "TV", "", 2*time.Second, nil) }()
+	go func() { done <- s.devices.Poll("tv1", "TV", "", 2*time.Second, nil, nil) }()
 	time.Sleep(50 * time.Millisecond)
 	code, out := call(t, mux, "POST", "/api/devices/tv1/play", tok, map[string]any{"kind": "magnet", "magnet": "magnet:?xt=urn:btih:abc", "profile": "dad"})
 	if code != 200 {

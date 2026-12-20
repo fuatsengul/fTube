@@ -10,7 +10,7 @@
 #   provisionTorrServerURL=192.168.1.50:8090
 #   provisionProwlarrURL=192.168.1.50:9696
 #   provisionProwlarrKey=…
-# Other keys: provisionOpenSubtitlesKey/User/Password, provisionTMDbKey. Nothing is printed.
+# Other keys: provisionOpenSubtitlesKey/User/Password, provisionTMDbKey, provisionMDBListKey. Nothing is printed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ADB="${ADB:-$HOME/Library/Android/sdk/platform-tools/adb}"

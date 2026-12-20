@@ -13,7 +13,7 @@ func TestNowPlayingWakesWaiters(t *testing.T) {
 	d := OpenDevices(t.TempDir())
 	done := make(chan struct{})
 	defer close(done)
-	go d.Poll("tv1", "Living Room", "", time.Second, done)
+	go d.Poll("tv1", "Living Room", "", time.Second, done, nil)
 	time.Sleep(20 * time.Millisecond)
 
 	list, v := d.List()
@@ -21,7 +21,7 @@ func TestNowPlayingWakesWaiters(t *testing.T) {
 		t.Fatalf("unexpected list %+v", list)
 	}
 	woke := make(chan struct{})
-	go func() { d.Wait(v, 5*time.Second, done); close(woke) }()
+	go func() { d.Wait(v, 5*time.Second, done, nil); close(woke) }()
 	d.Report("tv1", &NowPlaying{Title: "A", Position: 12})
 	select {
 	case <-woke:
@@ -41,7 +41,7 @@ func TestNowPlayingWakesWaiters(t *testing.T) {
 	}
 	// Wait returns at once for an old version.
 	start := time.Now()
-	d.Wait(v, time.Second, done)
+	d.Wait(v, time.Second, done, nil)
 	if time.Since(start) > 100*time.Millisecond {
 		t.Fatal("Wait blocked on an old version")
 	}
@@ -53,7 +53,7 @@ func TestTrackControlsPassThrough(t *testing.T) {
 	done := make(chan struct{})
 	defer close(done)
 	got := make(chan []Command, 1)
-	go func() { got <- s.devices.Poll("tv1", "TV", "", 2*time.Second, done) }()
+	go func() { got <- s.devices.Poll("tv1", "TV", "", 2*time.Second, done, nil) }()
 	time.Sleep(20 * time.Millisecond)
 
 	post := func(body string) int {

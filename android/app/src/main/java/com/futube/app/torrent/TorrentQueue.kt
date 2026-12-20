@@ -34,6 +34,8 @@ data class QueuedTorrent(
     val bytesPerSecondOfVideo: Double? = null,
     /** Sent from the web UI's "Play on…": starts by itself once it's ready. */
     val autoPlay: Boolean = false,
+    val fileIndex: Int? = null,
+    val startAt: Double? = null,
 ) {
     sealed interface State {
         data object Resolving : State
@@ -85,14 +87,18 @@ class TorrentQueue(private val scope: CoroutineScope, http: OkHttpClient) {
     private val jobs = mutableMapOf<String, Job>()
     private val pollers = mutableMapOf<String, Job>()
 
-    fun enqueue(magnet: String, api: TorrServerApi, title: String = "Torrent", incognito: Boolean = false, autoPlay: Boolean = false) {
+    fun enqueue(magnet: String, api: TorrServerApi, title: String = "Torrent", incognito: Boolean = false, autoPlay: Boolean = false, fileIndex: Int? = null, startAt: Double? = null) {
         // Pushing the same magnet twice just surfaces the existing entry — though asking for
         // privacy the second time still counts.
         items.firstOrNull { it.magnet == magnet }?.let { existing ->
-            if (incognito || autoPlay) update(existing.id) { it.copy(incognito = it.incognito || incognito, autoPlay = it.autoPlay || autoPlay) }
-            return
+            if (fileIndex == null || fileIndex == (existing.file?.id ?: existing.fileIndex)) {
+                if (incognito || autoPlay) update(existing.id) { it.copy(incognito = it.incognito || incognito, autoPlay = it.autoPlay || autoPlay, startAt = startAt ?: it.startAt) }
+                return
+            }
+            // Another episode in the same pack. Keep the server cache but stop the old reader.
+            handOff(existing.id)
         }
-        val item = QueuedTorrent(magnet = magnet, title = title, state = QueuedTorrent.State.Resolving, incognito = incognito, autoPlay = autoPlay)
+        val item = QueuedTorrent(magnet = magnet, title = title, state = QueuedTorrent.State.Resolving, incognito = incognito, autoPlay = autoPlay, fileIndex = fileIndex, startAt = startAt)
         items = items + item
         jobs[item.id] = scope.launch { prepare(item.id, api) }
     }
@@ -114,9 +120,9 @@ class TorrentQueue(private val scope: CoroutineScope, http: OkHttpClient) {
 
     private suspend fun prepare(id: String, api: TorrServerApi) {
         try {
-            val magnet = items.firstOrNull { it.id == id }?.magnet ?: return
-            val torrent = api.openTorrent(magnet)
-            val file = torrent.primaryVideo ?: run {
+            val item = items.firstOrNull { it.id == id } ?: return
+            val torrent = api.openTorrent(item.magnet)
+            val file = torrent.videoFor(item.fileIndex) ?: run {
                 update(id) { it.copy(state = QueuedTorrent.State.Failed("No video file in that torrent.")) }
                 return
             }

@@ -124,6 +124,7 @@ private fun FTubeRoot(c: AppContainer, launchVideo: MutableState<Video?>) {
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (profile == null) ProfilePicker(c)
-        else key(profile.id) { RootShell(c) }
+        // Avoid displaying the previous profile's library or focusing the wrong shelf.
+        else if (c.library.profileId == profile.id) key(profile.id) { RootShell(c) }
     }
 }

@@ -274,7 +274,7 @@ func (s *server) requireOwner(h http.HandlerFunc) http.HandlerFunc {
 // Per-profile namespaces: keys are "<profile>" or "<profile>/…".
 var profileNS = map[string]bool{
 	"history": true, "resume": true, "saved": true, "liked": true, "followed": true, "searches": true,
-	"torrentSearches": true, "screenUsed": true, "mediaWatched": true,
+	"torrentSearches": true, "blockedVideo": true, "blockedChannel": true, "screenUsed": true, "mediaWatched": true,
 }
 
 // The household settings a member's browser may see: none of them hold a key or address.

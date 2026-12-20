@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,6 +56,7 @@ class TorrentSearchModel(private val c: AppContainer) {
     var releases by mutableStateOf<List<TorrentRelease>>(emptyList()); private set
     /** Releases left out because this TV can't play them (Options → Playback). */
     var hiddenCount by mutableIntStateOf(0); private set
+    var incomplete by mutableStateOf(false); private set
     var isSearching by mutableStateOf(false); private set
     var message by mutableStateOf<String?>(null); private set
     /** The query the results answer. */
@@ -72,24 +74,34 @@ class TorrentSearchModel(private val c: AppContainer) {
     fun type(text: String) {
         query = text
         if (text.isBlank()) {
-            job?.cancel()
+            cancel()
             releases = emptyList()
             hiddenCount = 0
             message = null
-            isSearching = false
-            searched = ""
         }
     }
 
-    fun searchNow(term: String) {
-        query = term
-        val text = term.trim()
-        if (text.isEmpty() || (text == searched && message == null)) return
+    fun cancel() {
+        generation++
         job?.cancel()
-        job = c.scope.launch { run(text) }
+        isSearching = false
+        searched = ""
+        incomplete = false
     }
 
-    private suspend fun run(text: String) {
+    fun searchNow(term: String) = start(term, waitForAll = false)
+
+    fun retry() = start(searched, waitForAll = true)
+
+    private fun start(term: String, waitForAll: Boolean) {
+        query = term
+        val text = term.trim()
+        if (text.isEmpty() || (text == searched && isSearching)) return
+        cancel()
+        job = c.scope.launch { run(text, waitForAll) }
+    }
+
+    private suspend fun run(text: String, waitForAll: Boolean) {
         val token = ++generation
         val api = ProwlarrApi.from(c.http, c.settings) ?: run {
             message = "Add Prowlarr in Options → Torrent Streaming to search."
@@ -101,8 +113,10 @@ class TorrentSearchModel(private val c: AppContainer) {
         releases = emptyList()
         hiddenCount = 0
         try {
-            val found = api.search(text)
+            val response = api.search(text, waitForAll = waitForAll)
             if (token != generation) return
+            val found = response.releases
+            incomplete = response.incomplete
             val shown = if (c.settings.hideUnplayableReleases) {
                 val caps = c.capsNow
                 found.filter { it.playsOn(caps) && !it.exceedsDisplay(caps) }
@@ -113,7 +127,7 @@ class TorrentSearchModel(private val c: AppContainer) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (token == generation) message = e.message ?: "Search failed."
+            if (token == generation) message = searchError(e)
         } finally {
             if (token == generation) isSearching = false
         }
@@ -149,6 +163,8 @@ fun TorrentsScreen(c: AppContainer) {
     PreferSearchBar(bar, enabled = !listFocused)
 
     BackHandler(enabled = listFocused) { bar.focus() }
+    BackHandler(enabled = model.isSearching && !bar.editing) { model.cancel(); bar.focus() }
+    DisposableEffect(model) { onDispose { if (model.isSearching) model.cancel() } }
     LaunchedEffect(bar.focusTick) { if (bar.focusTick > 0) model.listState.scrollToItem(0) }
     // TorrServer's list is only watched while the tab is open.
     LaunchedEffect(Unit) {
@@ -172,6 +188,7 @@ fun TorrentsScreen(c: AppContainer) {
     LaunchedEffect(streamCount) { if (!listFocused && streamCount > 0) model.listState.scrollToItem(0) }
 
     Column(Modifier.fillMaxSize().padding(top = TOP_CHROME.pt)) {
+        SectionLabel("Movies & shows", Modifier.padding(start = SAFE_X.pt, top = 20.pt, bottom = 18.pt))
         SearchBar(
             bar,
             query = model.query,
@@ -181,6 +198,15 @@ fun TorrentsScreen(c: AppContainer) {
             voicePrompt = "Search torrents",
         )
         SearchDivider()
+        if (model.isSearching) {
+            SearchProgress(Modifier.padding(start = SAFE_X.pt, top = 14.pt))
+        } else if (model.searched.isNotEmpty() && (model.incomplete || model.releases.isEmpty())) {
+            Row(Modifier.padding(start = SAFE_X.pt, top = 14.pt), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.pt)) {
+                CardButton(if (model.releases.isEmpty()) "Retry" else "Check all", { bar.focus(); model.retry() }, symbol = "arrow.clockwise", fontSize = 24)
+                if (model.incomplete) Text("Some indexers did not respond.", color = FColors.secondary, fontSize = 24.ptSp)
+            }
+        }
 
         Box(Modifier.weight(1f).fillMaxSize().onFocusChanged { listFocused = it.hasFocus }) {
             val side = (SAFE_X + 60).pt
@@ -220,9 +246,19 @@ fun TorrentsScreen(c: AppContainer) {
                     }
                 }
                 if (watchItems.isNotEmpty() && model.canSearch) {
-                    item(key = "h:watch") { SectionHeader("Movies & Shows") }
+                    item(key = "h:watch") { SectionHeader("From your list") }
                     items(watchItems, key = { "w:" + it.id }) { item ->
-                        RecentRow(item.label, onLongClick = {}, symbol = if (item.isShow) "tv" else "film") { model.searchNow(item.query) }
+                        RecentRow(item.label, onLongClick = {
+                            val profile = c.profiles.current?.id
+                            c.coordinator.menu = buildList {
+                                add(MenuAction("search", "Search for ${item.label}", "magnifyingglass") { model.searchNow(item.query) })
+                                if (!item.isShow && profile != null && c.sync.isEnabled) {
+                                    add(MenuAction("watched", "Mark as Watched", "checkmark.circle") {
+                                        c.watchList.markWatched(profile, item)
+                                    })
+                                }
+                            }
+                        }, symbol = if (item.isShow) "tv" else "film") { model.searchNow(item.query) }
                     }
                 }
                 if (recents.isNotEmpty() && model.canSearch) {
@@ -256,7 +292,7 @@ fun TorrentsScreen(c: AppContainer) {
             val nothingListed = queue.isEmpty() && others.isEmpty() && releases.isEmpty() &&
                 ((recents.isEmpty() && watchItems.isEmpty()) || !model.canSearch)
             val status = when {
-                model.isSearching -> "Searching your indexers for “${model.searched}”…"
+                model.isSearching -> null
                 model.message != null -> model.message
                 !model.canSearch -> if (nothingListed) "Add Prowlarr in Options → Torrent Streaming to search." else null
                 model.query.isNotBlank() && model.query.trim() != model.searched -> "Press Search on the keyboard to look for “${model.query.trim()}”."
@@ -284,6 +320,19 @@ fun TorrentsScreen(c: AppContainer) {
             onDismiss = { recentMenu = null },
             title = term,
         )
+    }
+}
+
+internal fun searchError(e: Exception) = (e as? com.futube.app.torrent.SearchFailure)?.message
+    ?: "Search failed. Check Prowlarr in Options → Torrent Streaming."
+
+@Composable
+internal fun SearchProgress(modifier: Modifier = Modifier) {
+    var elapsed by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(1000); elapsed++ } }
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(18.pt), verticalAlignment = Alignment.CenterVertically) {
+        Spinner(30)
+        Text("Searching indexers   ·   ${elapsed}s   ·   Back to cancel", fontSize = 25.ptSp, color = FColors.secondary)
     }
 }
 
@@ -382,7 +431,7 @@ private fun StreamCard(card: StreamCardModel, onLongClick: () -> Unit, onClick: 
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.pt))
-                .background(if (focused) Color.White else Color.White.copy(alpha = 0.08f))
+                .background(if (focused) Color.White else FColors.panel)
                 .padding(horizontal = 26.pt, vertical = 20.pt),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(24.pt),
@@ -423,13 +472,13 @@ private val darkOrange = Color(0xFF9E5200)
 
 /** One torrent release: name plus quality, codec, size, health and indexer badges. */
 @Composable
-private fun ReleaseRow(release: TorrentRelease, playable: Boolean, onClick: () -> Unit) {
+internal fun ReleaseRow(release: TorrentRelease, playable: Boolean, onClick: () -> Unit) {
     FocusBox(onClick = onClick, focusedScale = 1.02f, modifier = Modifier.fillMaxWidth()) { focused ->
         Column(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.pt))
-                .background(if (focused) Color.White else Color.White.copy(alpha = 0.06f))
+                .background(if (focused) Color.White else FColors.panel)
                 .padding(horizontal = 28.pt, vertical = 18.pt),
             verticalArrangement = Arrangement.spacedBy(12.pt),
         ) {

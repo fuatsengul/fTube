@@ -1,6 +1,7 @@
 package com.futube.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -52,9 +55,18 @@ class GridFocusMemory {
     }
 }
 
+/** Never send focus to an offscreen item if the library changed while the tab was closed. */
+@Composable
+internal fun gridFallback(state: LazyGridState, id: String?, requester: FocusRequester): FocusRequester {
+    val visible = remember(state, id) {
+        derivedStateOf { id != null && state.layoutInfo.visibleItemsInfo.any { it.key == id } }
+    }
+    return if (visible.value) requester else FocusRequester.Default
+}
+
 /** Card sizing for a grid. Defaults match the Home / Channels / History / Saved grids. */
 data class GridMetrics(
-    val targetCardWidth: Int = 265,
+    val targetCardWidth: Int = 290,
     val minimumColumns: Int = 3,
     val interitemSpacing: Int = 34,
     val lineSpacing: Int = 34,
@@ -85,7 +97,7 @@ fun VideoGrid(
     focusMemory: GridFocusMemory? = null,
     focusKey: String = "default",
     showsViewCount: Boolean = false,
-    /** Space kept clear above the first row; content scrolls up beneath it. */
+    /** Space reserved for the navigation bar. */
     chromeTop: Int = TOP_CHROME,
     /** Space kept clear on the trailing edge: the tvOS safe area when the grid runs to the screen edge. */
     trailingSafe: Int = SAFE_X,
@@ -100,9 +112,9 @@ fun VideoGrid(
         val columns = metrics.columns(widthPt)
         val (index, offset) = focusMemory?.scroll(focusKey) ?: (0 to 0)
         val state = rememberLazyGridState(index, offset)
-        val restoreId = focusMemory?.id(focusKey)
+        val restoreId = remember(focusKey) { focusMemory?.id(focusKey) }
         val restoreRequester = remember(focusKey) { FocusRequester() }
-        val hasRestore = restoreId != null && videos.any { it.id == restoreId }
+        val fallback = gridFallback(state, restoreId, restoreRequester)
 
         LaunchedEffect(state, focusKey) {
             androidx.compose.runtime.snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
@@ -114,15 +126,17 @@ fun VideoGrid(
             state = state,
             contentPadding = PaddingValues(
                 start = (metrics.sideInset + leadingSafe).pt, end = (metrics.sideInset + trailingSafe).pt,
-                top = (metrics.topInset + chromeTop).pt, bottom = metrics.bottomInset.pt,
+                top = metrics.topInset.pt, bottom = metrics.bottomInset.pt,
             ),
             horizontalArrangement = Arrangement.spacedBy(metrics.interitemSpacing.pt),
             verticalArrangement = Arrangement.spacedBy(metrics.lineSpacing.pt),
-            modifier = Modifier.fillMaxSize().focusRestorer(if (hasRestore) restoreRequester else FocusRequester.Default),
+            modifier = Modifier.fillMaxSize().padding(top = chromeTop.pt).focusRestorer(fallback),
         ) {
             videoItems(videos, c, showsViewCount, onReachEnd, onSelect) { video ->
                 Modifier.let { m ->
-                    val withMemory = if (focusMemory != null) m.onFocusGained { focusMemory.set(focusKey, video.id) } else m
+                    val withMemory = m.onFocusGained {
+                        focusMemory?.set(focusKey, video.id)
+                    }
                     if (video.id == restoreId) withMemory.focusRequester(restoreRequester) else withMemory
                 }
             }
@@ -167,7 +181,7 @@ fun VideoCard(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    FocusBox(onClick = onClick, onLongClick = onLongClick, focusedScale = 1.1f, modifier = modifier) { focused ->
+    FocusBox(onClick = onClick, onLongClick = onLongClick, focusedScale = 1.045f, modifier = modifier) { focused ->
         Column(Modifier.fillMaxWidth()) {
             val shape = RoundedCornerShape(12.pt)
             Box(
@@ -176,9 +190,15 @@ fun VideoCard(
                     .aspectRatio(16f / 9f)
                     .shadow(if (focused) 20.pt else 0.dp, shape, clip = false, ambientColor = Color.Black, spotColor = Color.Black)
                     .clip(shape)
-                    .background(Color(0xFF262626)),
+                    .background(FColors.panel)
+                    .then(if (focused) Modifier.border(5.pt, Color.White, shape) else Modifier),
             ) {
-                if (video.thumbnailUrl != null) {
+                if (video.thumbnailUrl.isNullOrBlank()) {
+                    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(
+                        listOf(Color(0xFF314860), Color(0xFF151D2C)))), contentAlignment = Alignment.Center) {
+                        Symbol("play.fill", 50.pt, Color.White.copy(.65f))
+                    }
+                } else {
                     AsyncImage(
                         model = video.thumbnailUrl,
                         contentDescription = null,
@@ -186,7 +206,10 @@ fun VideoCard(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                val duration = video.durationText
+                val duration = if (watched != null && watched > 0f) {
+                    val left = video.lengthSeconds - Math.round(video.lengthSeconds * watched)
+                    "${(left + 59) / 60} min left"
+                } else video.durationText
                 if (duration.isNotEmpty()) {
                     Text(
                         duration,
@@ -206,7 +229,7 @@ fun VideoCard(
                         Modifier.align(Alignment.BottomStart).fillMaxWidth().height(6.pt)
                             .clip(RoundedCornerShape(3.pt)).background(Color.White.copy(alpha = 0.3f)),
                     ) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth(watched).background(FColors.systemRed))
+                        Box(Modifier.fillMaxHeight().fillMaxWidth(watched).background(FColors.highlight))
                     }
                 }
             }
@@ -223,7 +246,7 @@ fun VideoCard(
             VSpace(6)
             val subtitle = listOfNotNull(video.author.takeIf { it.isNotEmpty() }, if (showsViewCount) video.viewCountText else null)
                 .joinToString(" · ")
-            Text(subtitle, fontSize = 18.ptSp, color = Color.White.copy(alpha = 0.55f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, fontSize = 20.ptSp, color = FColors.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

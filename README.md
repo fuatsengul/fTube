@@ -8,6 +8,9 @@
 
 ---
 
+**Google TV and web** · See the [Google TV app](android/README.md) and
+[household sync server and web player](sync-server/README.md) for setup and shared playback.
+
 fTube is a small, native tvOS app that browses and plays YouTube content through an
 [Invidious](https://invidious.io) instance — **no ads, no tracking, no Google account**. It was
 built for a specific itch: a simple, good‑looking Apple TV client with the parts I actually use,

@@ -49,16 +49,13 @@ class Library(private val context: Context) : SyncParticipant {
     var resumePositions by mutableStateOf<Map<String, Double>>(emptyMap()); private set
 
     /** The profile these lists belong to. */
-    var profileId: String? = null
+    var profileId by mutableStateOf<String?>(null)
         private set
 
     private val maxHistory = 200
     /** Keep recommendations for this many recent history items; strip from older ones. */
     private val relatedKeep = 12
     private val maxSearchHistory = 20
-    /** Ignore the very start and the tail end — those aren't worth resuming. */
-    private val resumeMinimum = 20.0
-    private val resumeTailMargin = 45.0
 
     private val videoList = ListSerializer(Video.serializer())
     private val channelList = ListSerializer(Channel.serializer())
@@ -97,24 +94,36 @@ class Library(private val context: Context) : SyncParticipant {
     /** Records progress; clears the entry once the video is effectively finished. */
     fun saveResume(videoId: String, seconds: Double, duration: Double) {
         val id = profileId ?: return
-        if (duration <= 0) return
-        val finished = seconds < resumeMinimum || seconds > duration - resumeTailMargin
-        resumePositions = if (finished) {
-            if (videoId !in resumePositions) return
-            resumePositions - videoId
-        } else {
-            resumePositions + (videoId to seconds)
+        if (!duration.isFinite() || duration <= 0 || !seconds.isFinite()) return
+        // Torrents often have no duration until ExoPlayer opens the file. Publish it
+        // once, keeping the original watch date and any remembered tracks.
+        history.firstOrNull { it.id == videoId && it.lengthSeconds <= 0 && !it.isLive }?.let {
+            val video = it.copy(lengthSeconds = duration.toInt().coerceAtLeast(1))
+            history = history.map { entry -> if (entry.id == videoId) video else entry }
+            persistHistory()
+            publishHistory(id, video, watchedDates[videoId] ?: 1)
         }
+        val finished = seconds < resumeMinimum || seconds > duration - resumeTailMargin
+        if (finished) return clearResume(videoId)
+        if (resumePositions[videoId] == seconds) return
+        resumePositions = resumePositions + (videoId to seconds)
         write(key("resume", id), resumeMap, resumePositions)
-        val syncKey = SyncSchema.item(id, videoId)
-        if (finished) sync?.delete(SyncSchema.RESUME, syncKey, soon = false)
-        else sync?.put(SyncSchema.RESUME, syncKey, ResumeValue.serializer(), ResumeValue(seconds), soon = false)
+        sync?.put(SyncSchema.RESUME, SyncSchema.item(id, videoId), ResumeValue.serializer(), ResumeValue(seconds))
+    }
+
+    /** Reset just the playback position, leaving history, likes and saves intact. */
+    fun clearResume(videoId: String) {
+        val id = profileId ?: return
+        if (videoId !in resumePositions) return
+        resumePositions = resumePositions - videoId
+        write(key("resume", id), resumeMap, resumePositions)
+        sync?.delete(SyncSchema.RESUME, SyncSchema.item(id, videoId))
     }
 
     /** Fraction watched, for the progress bar on cards. */
     fun watchedFraction(video: Video): Float? {
         val seconds = resumePositions[video.id] ?: return null
-        if (video.lengthSeconds <= 0) return null
+        if (video.lengthSeconds <= 0 || !video.canContinue(seconds)) return null
         return (seconds / video.lengthSeconds).toFloat().coerceIn(0f, 1f)
     }
 
@@ -177,7 +186,7 @@ class Library(private val context: Context) : SyncParticipant {
         val id = profileId ?: return
         blockedVideoIds = blockedVideoIds + videoId
         write(key("blockedVideos", id), stringList, blockedVideoIds.toList())
-        sync?.put(SyncSchema.BLOCKED_VIDEO, SyncSchema.item(id, videoId), FlagValue.serializer(), FlagValue())
+        sync?.put(SyncSchema.BLOCKED_VIDEO, SyncSchema.item(id, videoId), FlagValue.serializer(), FlagValue(true))
     }
 
     fun unblockAllVideos() {
@@ -200,7 +209,7 @@ class Library(private val context: Context) : SyncParticipant {
         val id = profileId ?: return
         val video = withMemory(watched)
         history = (listOf(video) + history.filter { it.id != video.id }).take(maxHistory)
-        val now = System.currentTimeMillis()
+        val now = sync?.now() ?: System.currentTimeMillis()
         watchedDates = watchedDates + (video.id to now)
         write(key("watchedDates", id), dateMap, watchedDates)
         persistHistory()
@@ -333,7 +342,7 @@ class Library(private val context: Context) : SyncParticipant {
     private fun storeSearches(id: String, torrents: Boolean, list: List<String>) {
         if (torrents) torrentSearchHistory = list else searchHistory = list
         write(key(if (torrents) "torrentSearchHistory" else "searchHistory", id), stringList, list)
-        sync?.put(if (torrents) SyncSchema.TORRENT_SEARCHES else SyncSchema.SEARCHES, id, TermsValue.serializer(), TermsValue(list), soon = false)
+        sync?.put(if (torrents) SyncSchema.TORRENT_SEARCHES else SyncSchema.SEARCHES, id, TermsValue.serializer(), TermsValue(list))
     }
 
     private fun isPrefix(short: String, long: String): Boolean {
@@ -617,7 +626,7 @@ class Library(private val context: Context) : SyncParticipant {
             for (v in l.liked.asReversed()) add(record(SyncSchema.LIKED, SyncSchema.item(profile, v.id), SavedValue.serializer(), SavedValue(v)))
             for (ch in l.followed.asReversed()) add(record(SyncSchema.FOLLOWED, SyncSchema.item(profile, ch.id), ChannelValue.serializer(), ChannelValue(ch)))
             for (ch in l.blockedChannels) add(record(SyncSchema.BLOCKED_CHANNEL, SyncSchema.item(profile, ch.id), ChannelValue.serializer(), ChannelValue(ch)))
-            for (v in l.blockedVideoIds) add(record(SyncSchema.BLOCKED_VIDEO, SyncSchema.item(profile, v), FlagValue.serializer(), FlagValue()))
+            for (v in l.blockedVideoIds) add(record(SyncSchema.BLOCKED_VIDEO, SyncSchema.item(profile, v), FlagValue.serializer(), FlagValue(true)))
             if (l.searchHistory.isNotEmpty()) add(record(SyncSchema.SEARCHES, profile, TermsValue.serializer(), TermsValue(l.searchHistory)))
             if (l.torrentSearchHistory.isNotEmpty()) {
                 add(record(SyncSchema.TORRENT_SEARCHES, profile, TermsValue.serializer(), TermsValue(l.torrentSearchHistory)))
@@ -684,6 +693,14 @@ class Library(private val context: Context) : SyncParticipant {
         }
     }
 }
+
+private const val resumeMinimum = 20.0
+private const val resumeTailMargin = 45.0
+
+/** Older torrent records can have a valid resume point before the duration is known. */
+internal fun Video.canContinue(seconds: Double?): Boolean =
+    !isLive && seconds != null && seconds.isFinite() && seconds >= resumeMinimum &&
+        (lengthSeconds <= 0 || seconds <= lengthSeconds - resumeTailMargin)
 
 /** What a history entry carries to other TVs: the video and a few of its suggestions. */
 internal val Video.carried: Video

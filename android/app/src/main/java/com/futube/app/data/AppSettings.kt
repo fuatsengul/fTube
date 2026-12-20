@@ -82,7 +82,8 @@ class AppSettings(context: Context) : SyncParticipant {
     var openSubtitlesApiKey by sharedString("openSubtitlesAPIKey", "ftube.openSubtitlesAPIKey")
     var openSubtitlesUsername by sharedString("openSubtitlesUsername", "ftube.openSubtitlesUsername")
     var openSubtitlesPassword by sharedString("openSubtitlesPassword", "ftube.openSubtitlesPassword")
-    /** TMDb, used only to find artwork for torrent items. */
+    var mdbListApiKey by sharedString("mdbListAPIKey", "ftube.mdbListAPIKey")
+    /** TMDb provides catalog metadata and artwork. */
     var tmdbApiKey by sharedString("tmdbAPIKey", "ftube.tmdbAPIKey")
     /** Hide releases this TV can't decode in hardware. */
     var hideUnplayableReleases by prefs.boolPref("ftube.hideUnplayableReleases", true)
@@ -111,6 +112,7 @@ class AppSettings(context: Context) : SyncParticipant {
             "provisionTorrServerURL" to { v -> torrServerUrl = v },
             "provisionProwlarrURL" to { v -> prowlarrUrl = v },
             "provisionProwlarrKey" to { v -> prowlarrApiKey = v },
+            "provisionMDBListKey" to { v -> mdbListApiKey = v },
             "provisionTMDbKey" to { v -> tmdbApiKey = v },
             "provisionSyncURL" to { v -> syncUrl = v },
             "provisionSyncToken" to { v -> syncToken = v },

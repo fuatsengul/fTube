@@ -17,6 +17,7 @@ type Command struct {
 	Title        string  `json:"title,omitempty"`
 	Profile      string  `json:"profile,omitempty"`
 	StartSeconds float64 `json:"startSeconds,omitempty"`
+	FileIndex    *int    `json:"fileIndex,omitempty"` // a specific file in a multi-file torrent
 	// For "control": play, pause, toggle, seek (to Seconds), skip (by Seconds) or stop; and the
 	// track menus: audio, subtitle or quality (Track, an id from the TV's own report), delay
 	// (the subtitle timing, Seconds), or subtitle with an OpenSubtitles file (FileID) or one
@@ -134,7 +135,7 @@ func (d *Devices) state(id string) *deviceState {
 }
 
 // Poll registers a TV as listening and waits up to wait for commands.
-func (d *Devices) Poll(id, name, model string, wait time.Duration, done <-chan struct{}) []Command {
+func (d *Devices) Poll(id, name, model string, wait time.Duration, done, library <-chan struct{}) []Command {
 	d.mu.Lock()
 	s := d.state(id)
 	changed := (name != "" && name != s.Name) || (model != "" && model != s.Model)
@@ -175,6 +176,8 @@ func (d *Devices) Poll(id, name, model string, wait time.Duration, done <-chan s
 		d.mu.Unlock()
 		select {
 		case <-s.wake:
+		case <-library:
+			return nil
 		case <-timer.C:
 			return nil
 		case <-done:
@@ -215,7 +218,7 @@ func (d *Devices) Report(id string, np *NowPlaying) {
 }
 
 // Wait returns once the version moves past since, or after wait.
-func (d *Devices) Wait(since uint64, wait time.Duration, done <-chan struct{}) {
+func (d *Devices) Wait(since uint64, wait time.Duration, done, library <-chan struct{}) {
 	d.mu.Lock()
 	if d.version != since {
 		d.mu.Unlock()
@@ -227,6 +230,7 @@ func (d *Devices) Wait(since uint64, wait time.Duration, done <-chan struct{}) {
 	defer timer.Stop()
 	select {
 	case <-ch:
+	case <-library:
 	case <-timer.C:
 	case <-done:
 	}

@@ -55,6 +55,7 @@ class AppContainer(app: Application) {
         profiles.library = library
         profiles.inUse = { id -> library.hasData(id) || screenTime.limit(id) > 0 }
         profiles.adopt = { from, to -> library.moveData(from, to); screenTime.moveData(from, to) }
+        watchList.sync = sync
         library.sync = sync
         library.profileIds = { profiles.profiles.map { it.id } }
         screenTime.sync = sync
@@ -65,6 +66,9 @@ class AppContainer(app: Application) {
         sync.participants = listOf(settings, profiles, library, screenTime, watchList)
     }
 
+    val catalog = com.futube.app.data.Catalog(sync)
+    val ratings = com.futube.app.data.RatingService(http)
+
     /** The web page's remote: what's playing goes up, its buttons come back as commands. */
     val tvRemote = com.futube.app.player.TvRemote(sync) { profiles.current?.id }
 
@@ -73,11 +77,9 @@ class AppContainer(app: Application) {
         if (cmd.kind == "control") { tvRemote.handle(cmd); return }
         val kind = when (cmd.kind) {
             "youtube" -> cmd.videoId?.let { RemotePlayRequest.Kind.YouTube(it, cmd.startSeconds?.toInt()) }
-            "magnet" -> cmd.magnet?.let { RemotePlayRequest.Kind.Magnet(it, cmd.title, autoPlay = true) }
+            "magnet" -> cmd.magnet?.let { RemotePlayRequest.Kind.Magnet(it, cmd.title, autoPlay = true, fileIndex = cmd.fileIndex, startAt = cmd.startSeconds) }
             else -> null
         } ?: return
-        // A hand-off from the web page leaves its resume point just before; fetch it now.
-        sync.requestSync()
         profiles.profiles.firstOrNull { it.id == cmd.profile }?.let { if (profiles.current?.id != it.id) profiles.select(it) }
         remote.request = RemotePlayRequest(kind)
     }

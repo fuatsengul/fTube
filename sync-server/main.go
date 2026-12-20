@@ -33,11 +33,12 @@ type syncRequest struct {
 type syncResponse struct {
 	// Seq is the cursor to send as `since` next time: the last record returned, or the store's
 	// latest when nothing more is pending.
-	Seq      int64     `json:"seq"`
-	Now      int64     `json:"now"` // server clock, ms, so devices can correct their own
-	Accepted int       `json:"accepted"`
-	Changes  []*Record `json:"changes"`
-	More     bool      `json:"more"`
+	Seq       int64     `json:"seq"`
+	Now       int64     `json:"now"` // server clock, ms, so devices can correct their own
+	Accepted  int       `json:"accepted"`
+	Changes   []*Record `json:"changes"`
+	More      bool      `json:"more"`
+	Conflicts []*Record `json:"conflicts,omitempty"`
 }
 
 //go:embed web
@@ -93,6 +94,12 @@ func (s *server) handleSync(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// A client may have skipped a remote value while a local edit was pending. If that
+	// edit loses, return the winning record even if the cursor has already passed it.
+	var conflicts []*Record
+	if accepted < len(req.Changes) {
+		conflicts = s.store.pastWinners(req.Changes, req.Since)
+	}
 	changes, more, latest := s.store.Since(req.Since, pageLimit)
 	cursor := latest
 	if more {
@@ -115,7 +122,7 @@ func (s *server) handleSync(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(syncResponse{
-		Seq: cursor, Now: time.Now().UnixMilli(), Accepted: accepted, Changes: changes, More: more,
+		Seq: cursor, Now: time.Now().UnixMilli(), Accepted: accepted, Changes: changes, More: more, Conflicts: conflicts,
 	})
 }
 
@@ -178,6 +185,7 @@ func main() {
 	// Browsing films and series by IMDb's ratings.
 	mux.HandleFunc("/api/discover", srv.requireAuth(srv.handleDiscover))
 	mux.HandleFunc("/api/imdb", srv.requireAuth(srv.handleIMDbRatings))
+	mux.HandleFunc("GET /api/ratings", srv.requireAuth(srv.handleRatings))
 	// Subtitle files are read by <track> elements too; adding one needs the header.
 	mux.HandleFunc("/api/subtitles/search", srv.requireAuth(srv.handleSubtitleSearch))
 	mux.HandleFunc("/api/subtitles", srv.requireAuth(srv.handleSubtitles))

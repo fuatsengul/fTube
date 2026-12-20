@@ -26,6 +26,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import kotlinx.coroutines.android.awaitFrame
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,13 +39,19 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 
-/** Top band every tab keeps clear for the sidebar pill: tvOS's 60 pt safe area plus the tab bar. */
-const val TOP_CHROME = 120
+/** Vertical safe area. Navigation occupies the left edge only. */
+const val TOP_CHROME = 44
 /** tvOS horizontal safe-area inset. */
 const val SAFE_X = 80
 
@@ -48,27 +59,29 @@ const val SAFE_X = 80
 data class CategoryItem(val id: String, val title: String, val symbol: String)
 
 /** A group of menu entries, optionally under a heading ("Because You Watched"). */
-data class CategorySection(val title: String?, val items: List<CategoryItem>) {
-    val id: String get() = title ?: items.firstOrNull()?.let { "item:${it.id}" } ?: "__empty"
-}
+data class CategorySection(
+    val title: String?,
+    val items: List<CategoryItem>,
+    val id: String = title ?: items.firstOrNull()?.let { "item:${it.id}" } ?: "__empty",
+)
 
-/**
- * The Apple TV Library pattern (tvOS `CategoryLayout`): a slim menu down the left of the view
- * itself, with the selected category's content filling the rest. Browsing the menu follows
- * focus, but only once focus has rested for 220 ms — so scrolling past eight rows doesn't fire
- * eight category loads. Entering the menu from the content lands back on the selected row.
- */
+/** Filters own vertical navigation. OK and Right enter the matching pane, Back returns here. */
 @Composable
 fun CategoryLayout(
     sections: List<CategorySection>,
     selection: String,
     onSelect: (String) -> Unit,
+    heading: String,
     modifier: Modifier = Modifier,
+    footer: (@Composable () -> Unit)? = null,
     content: @Composable (String) -> Unit,
 ) {
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requester(id: String) = requesters.getOrPut(id) { FocusRequester() }
     var focusedId by remember { mutableStateOf<String?>(null) }
+    val pane = remember { FocusRequester() }
+    var inPane by remember { mutableStateOf(false) }
+    var entering by remember { mutableStateOf<String?>(null) }
     val currentSelection by rememberUpdatedState(selection)
     val select by rememberUpdatedState(onSelect)
     // Coming in from the sidebar lands on the selected row.
@@ -76,32 +89,60 @@ fun CategoryLayout(
     SideEffect { models.preferredFocus = requester(selection) }
     DisposableEffect(Unit) { onDispose { if (models.preferredFocus in requesters.values) models.preferredFocus = null } }
 
+    fun enter(id: String) {
+        if (id != currentSelection) select(id)
+        entering = id
+    }
+
+    BackHandler(enabled = inPane) { requester(selection).requestFocus() }
     LaunchedEffect(focusedId) {
         val id = focusedId ?: return@LaunchedEffect
-        if (id == currentSelection) return@LaunchedEffect
-        delay(220)
-        select(id)
+        if (id != currentSelection) {
+            delay(150)
+            if (id == focusedId && id != currentSelection) select(id)
+        }
+    }
+    // Compose the new pane before moving focus. A press on an empty pane stays on its filter.
+    LaunchedEffect(entering, selection, focusedId) {
+        val id = entering ?: return@LaunchedEffect
+        if (id == focusedId && id == selection) {
+            awaitFrame()
+            if (id == focusedId && id == currentSelection) pane.requestFocus()
+        }
+        entering = null
     }
 
     Row(modifier.fillMaxSize()) {
         Column(
             Modifier
-                // tvOS: 400 pt including the 86 pt lead-in, inside the 80 pt safe area.
-                .width((SAFE_X + 400).pt)
+                .width(418.pt)
                 .fillMaxHeight()
+                .focusProperties {
+                    onExit = {
+                        if (requestedFocusDirection == FocusDirection.Up || requestedFocusDirection == FocusDirection.Down)
+                            cancelFocusChange()
+                    }
+                }
                 .focusRestorer(requester(selection))
+                .onPreviewKeyEvent { e ->
+                    val id = focusedId ?: return@onPreviewKeyEvent false
+                    if (e.key != Key.DirectionRight) return@onPreviewKeyEvent false
+                    if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) enter(id)
+                    true
+                }
                 .verticalScroll(rememberScrollState())
-                .padding(start = (SAFE_X + 86).pt, top = (TOP_CHROME + 40).pt, bottom = 40.pt),
-            verticalArrangement = Arrangement.spacedBy(4.pt),
+                .padding(start = 32.pt, top = (TOP_CHROME + 20).pt, bottom = 40.pt),
+            verticalArrangement = Arrangement.spacedBy(6.pt),
         ) {
+            SectionLabel(heading, Modifier.padding(start = 14.pt, bottom = 18.pt))
             for (section in sections) {
                 key(section.id) {
                     if (section.title != null) {
                         Text(
                             section.title,
-                            fontSize = 19.ptSp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White.copy(alpha = 0.35f),
+                            fontSize = 20.ptSp,
+                            fontWeight = FontWeight.Bold,
+                            color = FColors.highlight,
                             modifier = Modifier.padding(start = 18.pt, top = 18.pt, bottom = 4.pt),
                         )
                     }
@@ -115,14 +156,21 @@ fun CategoryLayout(
                                     if (f) focusedId = item.id else if (focusedId == item.id) focusedId = null
                                 },
                                 modifier = Modifier.focusRequester(requester(item.id)),
-                            ) { select(item.id) }
+                            ) { enter(item.id) }
                         }
                     }
                 }
             }
+            footer?.invoke()
         }
-        Box(Modifier.weight(1f).fillMaxHeight()) {
-            key(selection) { content(selection) }
+        key(selection) {
+            Box(Modifier.weight(1f).fillMaxHeight()
+                .focusRequester(pane)
+                .onFocusChanged { inPane = it.hasFocus }
+                .focusRestorer()
+                .focusGroup()) {
+                content(selection)
+            }
         }
     }
 }
@@ -140,7 +188,7 @@ private fun CategoryRow(
         val background by animateColorAsState(
             when {
                 focused -> Color.White
-                isSelected -> Color.White.copy(alpha = 0.14f)
+                isSelected -> FColors.selected
                 else -> Color.Transparent
             },
             tween(150), label = "rowBg",
@@ -148,14 +196,14 @@ private fun CategoryRow(
         val foreground = when {
             focused -> Color.Black
             isSelected -> Color.White
-            else -> Color.White.copy(alpha = if (isMenuFocused) 0.75f else 0.5f)
+            else -> if (isMenuFocused) Color.White.copy(.82f) else FColors.secondary
         }
         Row(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.pt))
                 .background(background)
-                .padding(horizontal = 12.pt, vertical = 7.pt),
+                .padding(horizontal = 14.pt, vertical = 11.pt),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.pt),
         ) {
@@ -165,10 +213,10 @@ private fun CategoryRow(
                     .clip(CircleShape)
                     .background(if (focused) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center,
-            ) { Symbol(item.symbol, 20.pt, foreground) }
+            ) { Symbol(item.symbol, 23.pt, if (isSelected && !focused) FColors.highlight else foreground) }
             Text(
                 item.title,
-                fontSize = 22.ptSp,
+                fontSize = 25.ptSp,
                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                 color = foreground,
                 maxLines = 1,

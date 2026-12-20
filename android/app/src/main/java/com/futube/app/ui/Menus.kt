@@ -31,7 +31,7 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.android.awaitFrame
 
 /** The frosted platter tvOS draws behind menus and alerts. */
-val GlassColor = Color(0xF21C1C1E)
+val GlassColor = FColors.glass
 
 /** Shows the long-press menu the coordinator holds, if any (tvOS `.contextMenu`). */
 @Composable
@@ -42,7 +42,7 @@ fun ContextMenuHost(coordinator: PlaybackCoordinator) {
 
 /** A list of actions on a glass platter, centred over a dimmed screen. */
 @Composable
-fun ActionMenu(actions: List<MenuAction>, onDismiss: () -> Unit, title: String? = null, initial: Int = 0) {
+fun ActionMenu(actions: List<MenuAction>, onDismiss: () -> Unit, title: String? = null, initial: Int = 0, dismissOnSelect: Boolean = true) {
     FullScreenLayer(onDismiss = onDismiss, dim = 0.45f) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(
@@ -59,7 +59,7 @@ fun ActionMenu(actions: List<MenuAction>, onDismiss: () -> Unit, title: String? 
                 if (title != null) {
                     Text(
                         title, fontSize = TvFont.caption.ptSp, fontWeight = FontWeight.SemiBold,
-                        color = FColors.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = FColors.highlight, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 18.pt, vertical = 10.pt),
                     )
                 }
@@ -71,7 +71,7 @@ fun ActionMenu(actions: List<MenuAction>, onDismiss: () -> Unit, title: String? 
                         destructive = action.destructive,
                         modifier = if (i == initial) Modifier.focusRequester(first) else Modifier,
                     ) {
-                        onDismiss()
+                        if (dismissOnSelect) onDismiss()
                         action.perform()
                     }
                 }
@@ -137,7 +137,9 @@ fun ConfirmDialog(
     FullScreenLayer(onDismiss = onDismiss, dim = 0.6f) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(
-                Modifier.widthIn(max = 820.pt).verticalScroll(rememberScrollState()),
+                Modifier.widthIn(max = 880.pt).clip(RoundedCornerShape(28.pt))
+                    .background(FColors.glass).border(1.pt, Color.White.copy(.12f), RoundedCornerShape(28.pt))
+                    .verticalScroll(rememberScrollState()).padding(44.pt),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(18.pt),
             ) {
@@ -148,8 +150,9 @@ fun ConfirmDialog(
                 VSpace(12)
                 val first = remember { FocusRequester() }
                 val all = buttons + DialogButton("Cancel")
+                val initial = if (buttons.firstOrNull()?.destructive == true) all.lastIndex else 0
                 all.forEachIndexed { i, b ->
-                    DialogButtonView(b, if (i == 0) Modifier.focusRequester(first) else Modifier) {
+                    DialogButtonView(b, if (i == initial) Modifier.focusRequester(first) else Modifier) {
                         onDismiss()
                         b.action()
                     }
@@ -167,7 +170,7 @@ private fun DialogButtonView(button: DialogButton, modifier: Modifier, onClick: 
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.pt))
-                .background(if (focused) Color.White else Color.White.copy(alpha = 0.12f))
+                .background(if (focused) Color.White else FColors.panel)
                 .padding(vertical = 18.pt),
             contentAlignment = Alignment.Center,
         ) {

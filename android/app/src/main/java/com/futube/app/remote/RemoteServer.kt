@@ -38,7 +38,7 @@ data class RemotePlayRequest(val kind: Kind, val incognito: Boolean = false) {
     sealed interface Kind {
         data class YouTube(val videoId: String, val startSeconds: Int?) : Kind
         /** A magnet link, streamed through TorrServer rather than Invidious. */
-        data class Magnet(val magnet: String, val title: String? = null, val autoPlay: Boolean = false) : Kind
+        data class Magnet(val magnet: String, val title: String? = null, val autoPlay: Boolean = false, val fileIndex: Int? = null, val startAt: Double? = null) : Kind
     }
 }
 

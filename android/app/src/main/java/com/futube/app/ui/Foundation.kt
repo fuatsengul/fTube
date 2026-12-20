@@ -67,20 +67,24 @@ object TvFont {
 }
 
 object FColors {
-    val red = Color(0xFFE53935)
+    val canvas = Color(0xFF0C1018)
+    val panel = Color(0xFF202A3A)
+    val glass = Color(0xFA131D2C)
+    val highlight = Color(0xFFFF8678)
+    val selected = Color(0xFF33435B)
+    val red = highlight
     val systemRed = Color(0xFFFF453A)
     val orange = Color(0xFFFF9F0A)
     val green = Color(0xFF30D158)
-    val secondary = Color(0x99EBEBF5)
+    val secondary = Color(0xFFB4C0D3)
     val white = Color.White
 
-    /** The tvOS default backdrop: a dark, softly lit slate that warms towards the bottom. */
     val backdrop = Brush.linearGradient(
-        0f to Color(0xFF3A3F47),
-        0.55f to Color(0xFF2D2F33),
-        1f to Color(0xFF2A2520),
-        start = androidx.compose.ui.geometry.Offset(0f, 0f),
-        end = androidx.compose.ui.geometry.Offset.Infinite,
+        0f to Color(0xFF101722),
+        0.45f to canvas,
+        1f to Color(0xFF1F334A),
+        start = androidx.compose.ui.geometry.Offset(0f, Float.POSITIVE_INFINITY),
+        end = androidx.compose.ui.geometry.Offset(Float.POSITIVE_INFINITY, 0f),
     )
 
     /** Profile and channel tints, deliberately distinct on a dark background. */

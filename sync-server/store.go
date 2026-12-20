@@ -65,7 +65,8 @@ type Store struct {
 	records map[string]*Record
 	seq     int64
 	journal *os.File
-	pending int // journal lines since the last snapshot
+	pending int           // journal lines since the last snapshot
+	changed chan struct{} // closed on each committed batch
 }
 
 const compactEvery = 5000
@@ -74,7 +75,7 @@ func OpenStore(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, records: map[string]*Record{}}
+	s := &Store{dir: dir, records: map[string]*Record{}, changed: make(chan struct{})}
 	if err := s.loadSnapshot(); err != nil {
 		return nil, fmt.Errorf("snapshot: %w", err)
 	}
@@ -151,21 +152,31 @@ func (s *Store) replayJournal() error {
 func (s *Store) Apply(changes []*Record, device string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(changes) == 0 {
+		return 0, nil
+	}
 	var buf bytes.Buffer
+	staged := make(map[string]*Record)
 	accepted := 0
 	for _, in := range changes {
-		if err := in.validate(); err != nil {
-			return accepted, fmt.Errorf("%s/%s: %w", in.NS, in.Key, err)
+		if in == nil {
+			return 0, errors.New("null record")
 		}
-		if !in.newer(s.records[in.id()]) {
+		if err := in.validate(); err != nil {
+			return 0, fmt.Errorf("%s/%s: %w", in.NS, in.Key, err)
+		}
+		old := staged[in.id()]
+		if old == nil {
+			old = s.records[in.id()]
+		}
+		if !in.newer(old) {
 			continue
 		}
-		s.seq++
-		r := &Record{NS: in.NS, Key: in.Key, UpdatedAt: in.UpdatedAt, Device: device, Seq: s.seq, Deleted: in.Deleted}
+		r := &Record{NS: in.NS, Key: in.Key, UpdatedAt: in.UpdatedAt, Device: device, Seq: s.seq + int64(accepted) + 1, Deleted: in.Deleted}
 		if !in.Deleted {
 			r.Value = append(json.RawMessage(nil), in.Value...)
 		}
-		s.records[r.id()] = r
+		staged[r.id()] = r
 		line, _ := json.Marshal(r)
 		buf.Write(line)
 		buf.WriteByte('\n')
@@ -175,11 +186,17 @@ func (s *Store) Apply(changes []*Record, device string) (int, error) {
 		return 0, nil
 	}
 	if _, err := s.journal.Write(buf.Bytes()); err != nil {
-		return accepted, err
+		return 0, err
 	}
 	if err := s.journal.Sync(); err != nil {
-		return accepted, err
+		return 0, err
 	}
+	for id, r := range staged {
+		s.records[id] = r
+	}
+	s.seq += int64(accepted)
+	close(s.changed)
+	s.changed = make(chan struct{})
 	s.pending += accepted
 	if s.pending >= compactEvery {
 		if err := s.compactLocked(); err != nil {
@@ -187,6 +204,32 @@ func (s *Store) Apply(changes []*Record, device string) (int, error) {
 		}
 	}
 	return accepted, nil
+}
+
+// Watch returns a wake-up signal, never record data. Checking the cursor and subscribing
+// under one lock covers a write that raced the previous poll's response.
+func (s *Store) Watch(since int64) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if since == s.seq {
+		return s.changed
+	}
+	ready := make(chan struct{})
+	close(ready)
+	return ready
+}
+
+// Only called with changes the caller is allowed to write (and therefore read).
+func (s *Store) pastWinners(batch []*Record, since int64) []*Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*Record
+	for _, in := range batch {
+		if r := s.records[in.id()]; r != nil && r.Seq <= since && !in.newer(r) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // Since returns up to limit records changed after seq, oldest first, and whether more remain.

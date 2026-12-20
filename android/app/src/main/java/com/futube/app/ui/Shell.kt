@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.Text
 import com.futube.app.AppContainer
 import com.futube.app.data.Video
+import com.futube.app.data.WatchItem
 import com.futube.app.player.PlayerScreen
 import com.futube.app.player.TorrentPlayerScreen
 import com.futube.app.remote.RemotePlayRequest
@@ -67,8 +68,12 @@ import kotlinx.coroutines.launch
  * Per-profile state of the tabs, kept by the shell so switching tabs or coming back from
  * playback leaves each one as it was — tvOS keeps every tab's view alive in its `TabView`.
  */
-class ScreenModels(c: AppContainer) {
+class ScreenModels(c: AppContainer, val openMenu: () -> Unit) {
     val home = HomeModel(c)
+    val movies = CatalogModel()
+    val shows = CatalogModel()
+    val shelves = ShelfState()
+    var details by mutableStateOf<WatchItem?>(null)
     val search = SearchModel(c)
     val torrents = TorrentSearchModel(c)
     /** What the open tab wants focused when focus comes in from the sidebar (tvOS's preferred
@@ -77,6 +82,7 @@ class ScreenModels(c: AppContainer) {
     var historyFilter by mutableStateOf("ALL")
     var savedFilter by mutableStateOf("saved")
     val historyFocus = GridFocusMemory()
+    val savedFocus = GridFocusMemory()
     var optionsPage by mutableStateOf("server")
 }
 
@@ -84,11 +90,9 @@ val LocalScreenModels = staticCompositionLocalOf<ScreenModels> { error("No Scree
 
 private data class ShellTab(val id: String, val title: String, val symbol: String)
 
-/**
- * The app shell (tvOS `RootTabView` with the `.sidebarAdaptable` style): the selected tab fills
- * the screen with a small pill naming it top-left; Back, or Left from the content's edge, opens
- * the sidebar over it. Tabs follow focus in the sidebar, as on tvOS. Kids get a reduced set.
- */
+/** The collapsed rail is visual only. Opening it never resizes the content or moves its focus. */
+private const val RAIL_WIDTH = 112
+
 @Composable
 fun RootShell(c: AppContainer, initialTab: String = "home") {
     val profile = c.profiles.current ?: return
@@ -100,6 +104,11 @@ fun RootShell(c: AppContainer, initialTab: String = "home") {
     val tabs = buildList {
         add(ShellTab("profile", profile.name, "person.crop.circle"))
         add(ShellTab("home", "Home", "house.fill"))
+        if (!isChild) {
+            add(ShellTab("movies", "Movies", "film"))
+            add(ShellTab("shows", "Shows", "tv"))
+            add(ShellTab("personal", "For You", "sparkles"))
+        }
         add(ShellTab("channels", "Channels", "person.2.fill"))
         if (!isChild || c.profiles.childSearchEnabled) add(ShellTab("search", "Search", "magnifyingglass"))
         if (!isChild && c.settings.torrentStreamingConfigured) add(ShellTab("torrents", "Torrents", "arrow.down.circle"))
@@ -115,15 +124,18 @@ fun RootShell(c: AppContainer, initialTab: String = "home") {
     val contentRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
-    fun closeSidebar() {
+    fun navigate(id: String) {
+        selection = id
         sidebarOpen = false
         focusContentTick++
     }
 
-    // Root Back opens the sidebar; with the sidebar open it leaves the app, as Menu does on tvOS.
-    // Registered before the tabs so their own Back handling takes precedence.
+    LaunchedEffect(tabs) {
+        if (tabs.none { it.id == selection }) navigate("home")
+    }
+
+    // Child pages handle editors, results and filters before Back reaches the rail.
     BackHandler(enabled = !sidebarOpen) { sidebarOpen = true }
-    BackHandler(enabled = sidebarOpen) { activity?.moveTaskToBack(true) }
 
     // A kids profile must never be remote-controllable: a pushed link would sail straight past
     // the approved-channel allowlist.
@@ -144,27 +156,39 @@ fun RootShell(c: AppContainer, initialTab: String = "home") {
         scope.launch { replayTorrent(c, video) }
     }
     // A torrent sent from the web UI plays by itself as soon as enough is buffered.
-    val autoReady = c.torrentQueue.items.firstOrNull { it.autoPlay && it.isReady }
+    val autoReady = if (isChild) null else c.torrentQueue.items.firstOrNull { it.autoPlay && it.isReady }
     LaunchedEffect(autoReady?.id) { autoReady?.let { selectQueued(c, it) } }
     // A link arrived from the web page or a browser extension.
     LaunchedEffect(c.remote.request) {
         val request = c.remote.request ?: return@LaunchedEffect
         c.remote.request = null
-        scope.launch { playRemote(c, request) }
+        if (!isChild) scope.launch { playRemote(c, request) }
     }
-    val models = remember { ScreenModels(c) }
-    LaunchedEffect(focusContentTick) {
+    val models = remember { ScreenModels(c) { sidebarOpen = true } }
+    LaunchedEffect(c.settings.syncUrl, isChild) {
+        if (!isChild && c.sync.isEnabled && c.watchList.needsArtwork) {
+            try {
+                c.sync.restoreArtwork(c.watchList)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Local titles remain usable offline. Retry next time this profile opens.
+            }
+        }
+    }
+    LaunchedEffect(focusContentTick, selection) {
         awaitFrame()
-        val preferred = models.preferredFocus?.let { runCatching { it.requestFocus() }.isSuccess } ?: false
+        if (sidebarOpen) return@LaunchedEffect
+        val preferred = models.preferredFocus?.let { runCatching { it.requestFocus() }.getOrDefault(false) } ?: false
         if (!preferred) runCatching { contentRequester.requestFocus() }
     }
     // Back from a full-screen layer, focus normally returns to where it was (the played card).
     // When there was nowhere — a video opened by intent or from a phone — focus the tab instead
     // of leaving the first remote press to wake focus up.
     var contentHasFocus by remember { mutableStateOf(false) }
-    val layerOpen = coordinator.session != null || coordinator.torrent != null || coordinator.channel != null
-    LaunchedEffect(layerOpen) {
-        if (layerOpen) return@LaunchedEffect
+    val layerOpen = models.details != null || coordinator.menu != null || coordinator.session != null || coordinator.torrent != null || coordinator.channel != null
+    LaunchedEffect(layerOpen, contentHasFocus, sidebarOpen) {
+        if (layerOpen || contentHasFocus || sidebarOpen) return@LaunchedEffect
         repeat(3) { awaitFrame() }
         if (!contentHasFocus && !sidebarOpen) focusContentTick++
     }
@@ -175,6 +199,7 @@ fun RootShell(c: AppContainer, initialTab: String = "home") {
         Box(
             Modifier
                 .fillMaxSize()
+                .padding(start = RAIL_WIDTH.pt, top = if (c.screenTime.isTracked) 72.pt else 0.pt)
                 .focusRequester(contentRequester)
                 .onFocusChanged { contentHasFocus = it.hasFocus }
                 .onKeyEvent { e ->
@@ -187,7 +212,9 @@ fun RootShell(c: AppContainer, initialTab: String = "home") {
             key(selection) {
                 when (selection) {
                     "profile" -> ProfilePicker(c, autoFocus = false) { selection = "home"; focusContentTick++ }
-                    "home" -> HomeScreen(c)
+                    "home" -> if (isChild) HomeScreen(c) else ShelfHome(c, ::navigate)
+                    "movies", "shows" -> if (!isChild) CatalogScreen(c, selection == "shows")
+                    "personal" -> HomeScreen(c)
                     "channels" -> ChannelsScreen(c)
                     "search" -> SearchScreen(c)
                     "torrents" -> TorrentsScreen(c)
@@ -198,32 +225,33 @@ fun RootShell(c: AppContainer, initialTab: String = "home") {
             }
         }
 
-        // The collapsed sidebar: a pill naming the tab.
-        if (!sidebarOpen && selection != "profile") {
-            val tab = tabs.firstOrNull { it.id == selection }
-            if (tab != null) SidebarPill(tab)
-        }
-
-        // Only the screen-time pill and the torrent queue stay pinned top-right.
-        Column(
-            Modifier.align(Alignment.TopEnd).padding(end = (SAFE_X + 60).pt, top = 64.pt),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(12.pt),
-        ) {
-            ScreenTimePill(c.screenTime)
-            // Torrents lists the queue itself; on Search it would cover the search bar.
-            if (selection != "search" && selection != "torrents") TorrentQueueBanner(c)
+        val queue = if (isChild) emptyList() else c.torrentQueue.items
+        NavigationRail(tabs, selection, profile.color, profile.symbol, queue)
+        if (c.screenTime.isTracked) {
+            Box(Modifier.align(Alignment.TopEnd).padding(end = SAFE_X.pt, top = 16.pt)) {
+                ScreenTimePill(c.screenTime)
+            }
         }
 
         if (sidebarOpen) {
-            Sidebar(
-                tabs = tabs,
-                selection = selection,
-                profileColor = profile.color,
-                profileSymbol = profile.symbol,
-                onFocusTab = { selection = it },
-                onClose = ::closeSidebar,
-            )
+            // A separate focus root prevents arrows from escaping into the grid behind the drawer.
+            FullScreenLayer(onDismiss = { sidebarOpen = false }, dim = .32f) {
+                Sidebar(
+                    tabs = tabs + ShellTab("exit", "Exit fTube", "arrow.uturn.backward"),
+                    selection = selection,
+                    profileColor = profile.color,
+                    profileSymbol = profile.symbol,
+                    queue = queue,
+                    onSelect = { id ->
+                        sidebarOpen = false
+                        when (id) {
+                            "exit" -> activity?.moveTaskToBack(true)
+                            selection -> Unit
+                            else -> navigate(id)
+                        }
+                    },
+                )
+            }
         }
 
         RemoteStatusToast(coordinator, Modifier.align(Alignment.BottomCenter))
@@ -231,6 +259,11 @@ fun RootShell(c: AppContainer, initialTab: String = "home") {
     }
 
     // Full-screen layers over the tabs.
+    if (!isChild) models.details?.let { item ->
+        FullScreenLayer(onDismiss = { models.details = null }) {
+            TitleDetails(c, item) { models.details = null }
+        }
+    }
     coordinator.channel?.let { channel ->
         FullScreenLayer(onDismiss = { coordinator.channel = null }) {
             ChannelVideosScreen(c, channel) { coordinator.channel = null }
@@ -254,26 +287,40 @@ fun RootShell(c: AppContainer, initialTab: String = "home") {
 }
 
 @Composable
-private fun SidebarPill(tab: ShellTab) {
-    Row(
-        Modifier.padding(start = 40.pt, top = 52.pt),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.pt),
+private fun NavigationRail(
+    tabs: List<ShellTab>, selection: String, profileColor: Color, profileSymbol: String,
+    queue: List<QueuedTorrent>,
+) {
+    Column(
+        Modifier.width(RAIL_WIDTH.pt).fillMaxHeight().background(FColors.canvas).padding(start = 16.pt),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.pt, Alignment.CenterVertically),
     ) {
-        Text("⟨", fontSize = 30.ptSp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.8f))
-        Row(
-            Modifier
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.08f))
-                .border(1.pt, Color.White.copy(alpha = 0.06f), CircleShape)
-                .padding(start = 14.pt, end = 22.pt, top = 10.pt, bottom = 10.pt),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.pt),
-        ) {
-            Symbol(tab.symbol, 34.pt, Color.White)
-            Text(tab.title, fontSize = 30.ptSp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
+        for (tab in tabs) {
+            val current = tab.id == selection
+            Box(Modifier.size(64.pt).clip(RoundedCornerShape(20.pt))
+                .background(if (current) FColors.panel else Color.Transparent),
+                contentAlignment = Alignment.Center) {
+                if (tab.id == "profile") {
+                    Box(Modifier.size(40.pt).clip(CircleShape).background(profileColor), contentAlignment = Alignment.Center) {
+                        Symbol(profileSymbol, 25.pt, Color.White)
+                    }
+                } else {
+                    Symbol(tab.symbol, 32.pt, if (current) FColors.highlight else FColors.secondary.copy(.77f))
+                }
+                if (tab.id == "torrents" && queue.isNotEmpty()) {
+                    Box(Modifier.align(Alignment.TopEnd).padding(7.pt).size(12.pt).clip(CircleShape)
+                        .background(queueTint(queue)))
+                }
+            }
         }
     }
+}
+
+private fun queueTint(queue: List<QueuedTorrent>) = when {
+    queue.any { it.isReady } -> FColors.green
+    queue.any { it.state is QueuedTorrent.State.Failed } -> FColors.orange
+    else -> FColors.highlight
 }
 
 @Composable
@@ -282,10 +329,12 @@ private fun Sidebar(
     selection: String,
     profileColor: Color,
     profileSymbol: String,
-    onFocusTab: (String) -> Unit,
-    onClose: () -> Unit,
+    queue: List<QueuedTorrent>,
+    onSelect: (String) -> Unit,
 ) {
-    val requesters = remember { tabs.associate { it.id to FocusRequester() } }
+    // Moving past a tab never mounts its screen or triggers a network request.
+    val requesters = remember(tabs) { tabs.associate { it.id to FocusRequester() } }
+    var highlighted by remember(tabs) { mutableStateOf(selection) }
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxHeight().width(1000.pt)
@@ -306,18 +355,19 @@ private fun Sidebar(
                 .focusGroup()
                 .onPreviewKeyEvent { e ->
                     when (e.nativeKeyEvent.keyCode) {
-                        AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> { if (e.type == KeyEventType.KeyDown) onClose(); true }
+                        AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> { if (e.type == KeyEventType.KeyDown && highlighted != "exit") onSelect(highlighted); true }
                         AndroidKeyEvent.KEYCODE_DPAD_LEFT -> true
                         else -> false
                     }
                 },
             verticalArrangement = Arrangement.spacedBy(6.pt),
         ) {
+            Box(Modifier.padding(start = 18.pt, top = 12.pt, bottom = 22.pt)) { FTubeLogo(40) }
             for (tab in tabs) {
                 FocusBox(
-                    onClick = onClose,
+                    onClick = { onSelect(tab.id) },
                     modifier = Modifier.fillMaxWidth().focusRequester(requesters.getValue(tab.id)),
-                    onFocus = { if (it) onFocusTab(tab.id) },
+                    onFocus = { if (it) highlighted = tab.id },
                 ) { focused ->
                     val tint = if (focused) Color.Black else Color.White
                     Row(
@@ -327,11 +377,11 @@ private fun Sidebar(
                             .background(
                                 when {
                                     focused -> Color.White
-                                    tab.id == selection -> Color.White.copy(alpha = 0.14f)
+                                    tab.id == selection -> FColors.selected
                                     else -> Color.Transparent
                                 },
                             )
-                            .padding(horizontal = 18.pt, vertical = 14.pt),
+                            .padding(horizontal = 18.pt, vertical = 11.pt),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(18.pt),
                     ) {
@@ -342,20 +392,24 @@ private fun Sidebar(
                                 contentAlignment = Alignment.Center,
                             ) { Symbol(profileSymbol, 24.pt, Color.White) }
                         } else {
-                            Box(Modifier.size(44.pt), contentAlignment = Alignment.Center) { Symbol(tab.symbol, 34.pt, tint) }
+                            Box(Modifier.size(44.pt), contentAlignment = Alignment.Center) { Symbol(tab.symbol, 34.pt, if (!focused && tab.id == selection) FColors.highlight else tint) }
                         }
                         Text(
-                            tab.title, fontSize = TvFont.callout.ptSp, fontWeight = FontWeight.SemiBold, color = tint,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            tab.title, fontSize = 29.ptSp, fontWeight = FontWeight.SemiBold, color = tint,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                         )
+                        if (tab.id == "torrents" && queue.isNotEmpty()) {
+                            val ready = queue.count { it.isReady }
+                            Text(if (ready > 0) "$ready ready" else "${queue.size} queued", fontSize = 22.ptSp,
+                                color = if (focused) FColors.canvas else queueTint(queue))
+                        }
                     }
                 }
             }
         }
     }
-    LaunchedEffect(Unit) {
-        awaitFrame()
-        runCatching { requesters[selection]?.requestFocus() }
+    LaunchedEffect(tabs, selection) {
+        requesters[selection]?.requestFocus()
     }
 }
 
@@ -384,33 +438,6 @@ private fun RemoteStatusToast(coordinator: PlaybackCoordinator, modifier: Modifi
     }
 }
 
-/**
- * Top-right list of torrents being prepared in the background (tvOS `TorrentQueueBanner`). Select
- * a ready one to play it, a failed one to dismiss it; long-press to remove.
- */
-@Composable
-fun TorrentQueueBanner(c: AppContainer) {
-    val items = c.torrentQueue.items
-    if (items.isEmpty()) return
-    var menuFor by remember { mutableStateOf<QueuedTorrent?>(null) }
-    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.pt)) {
-        for (item in items) {
-            key(item.id) {
-                TorrentQueueRow(item, onLongClick = { menuFor = item }) { selectQueued(c, item) }
-            }
-        }
-    }
-    menuFor?.let { item ->
-        ActionMenu(
-            listOf(MenuAction("remove", "Remove from queue", "trash", destructive = true) {
-                c.torrentQueue.remove(item.id, TorrServerApi.from(c.http, c.settings))
-            }),
-            onDismiss = { menuFor = null },
-            title = item.title,
-        )
-    }
-}
-
 fun selectQueued(c: AppContainer, item: QueuedTorrent) {
     val api = TorrServerApi.from(c.http, c.settings)
     if (item.state is QueuedTorrent.State.Failed) {
@@ -425,57 +452,10 @@ fun selectQueued(c: AppContainer, item: QueuedTorrent) {
         TorrentPlayback(
             hash = hash, url = api.streamUrl(hash, file), title = item.title, fileName = file.name,
             serverUrl = c.settings.torrServerUrl, fileSizeBytes = file.lengthBytes, magnet = item.magnet,
-            fileIndex = file.id, incognito = item.incognito,
+            fileIndex = file.id, incognito = item.incognito, startAt = item.startAt,
         ),
     )
     c.torrentQueue.handOff(item.id)
-}
-
-@Composable
-fun TorrentQueueRow(item: QueuedTorrent, modifier: Modifier = Modifier, onLongClick: () -> Unit, onClick: () -> Unit) {
-    FocusBox(onClick = onClick, onLongClick = onLongClick, modifier = modifier, focusedScale = 1.04f) { focused ->
-        val failed = item.state is QueuedTorrent.State.Failed
-        val tint = when {
-            failed -> FColors.orange
-            item.isReady -> FColors.green
-            else -> Color.White
-        }
-        Row(
-            Modifier
-                .widthIn(max = 640.pt)
-                .clip(CircleShape)
-                .background(if (focused) Color.White else Color.Black.copy(alpha = 0.55f))
-                .border(1.pt, Color.White.copy(alpha = if (focused) 0f else 0.12f), CircleShape)
-                .padding(start = 10.pt, end = 22.pt, top = 9.pt, bottom = 9.pt),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.pt),
-        ) {
-            Box(
-                Modifier.size(40.pt).clip(CircleShape)
-                    .background(if (focused) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.15f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (item.state == QueuedTorrent.State.Resolving) Spinner(22)
-                else Symbol(
-                    when {
-                        failed -> "exclamationmark"
-                        item.isReady -> "play.fill"
-                        else -> "arrow.down"
-                    },
-                    22.pt, if (focused) Color.Black else tint,
-                )
-            }
-            Text(
-                item.title, fontSize = 24.ptSp, fontWeight = FontWeight.Bold,
-                color = if (focused) Color.Black else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Text(
-                item.statusText, fontSize = 20.ptSp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = if (focused) Color.Black.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.55f),
-            )
-        }
-    }
 }
 
 /**
@@ -535,7 +515,7 @@ private suspend fun playRemote(c: AppContainer, request: RemotePlayRequest) {
                 c.coordinator.showRemoteStatus("Torrent streaming isn't set up in Options.", isError = true)
                 return
             }
-            c.torrentQueue.enqueue(kind.magnet, api, kind.title ?: "Torrent", request.incognito, kind.autoPlay)
+            c.torrentQueue.enqueue(kind.magnet, api, kind.title ?: "Torrent", request.incognito, kind.autoPlay, kind.fileIndex, kind.startAt)
         }
     }
 }

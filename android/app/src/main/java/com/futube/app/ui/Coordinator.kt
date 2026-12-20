@@ -17,7 +17,7 @@ data class PlaybackSession(
     val video: Video,
     /** Only set for links pushed with a timestamp; otherwise the saved resume position wins. */
     val startAt: Double? = null,
-    /** Pushed with the web page's incognito switch on: nothing is recorded. */
+    /** Private playback, including trailers, leaves history and resume points untouched. */
     val incognito: Boolean = false,
     val id: String = UUID.randomUUID().toString(),
 )
@@ -32,6 +32,7 @@ data class TorrentPlayback(
     val magnet: String = "",
     val fileIndex: Int = 0,
     val subtitleFileId: Int? = null,
+    val startAt: Double? = null,
     val incognito: Boolean = false,
     val id: String = UUID.randomUUID().toString(),
 ) {
@@ -118,7 +119,13 @@ fun videoActions(video: Video, c: AppContainer): List<MenuAction> {
         library.toggleLiked(video)
     }
 
-    val erase = if (library.history.any { it.id == video.id } || saved || liked) MenuAction("erase", "Remove from History", "trash", true) {
+    if (library.resumePosition(video.id) != null) {
+        actions += MenuAction("reset", "Reset Playback Position", "clock.arrow.circlepath") {
+            library.clearResume(video.id)
+        }
+    }
+
+    val erase = if (library.history.any { it.id == video.id } || saved || liked) MenuAction("erase", "Erase from History, Saved & Liked", "trash", true) {
         library.erase(video)
         // The server copy is the last trace; the cache goes with it.
         val hash = video.torrent?.infoHash

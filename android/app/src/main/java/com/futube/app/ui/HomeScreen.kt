@@ -20,6 +20,7 @@ import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import com.futube.app.AppContainer
 import com.futube.app.data.Video
+import com.futube.app.data.canContinue
 import com.futube.app.data.deduplicatedById
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -32,6 +33,7 @@ internal data class HomeSection(val id: String, val title: String, val symbol: S
     sealed interface Kind {
         /** Everything watched, most recent first; half-watched ones carry their progress bar. */
         data object RecentlyWatched : Kind
+        data object ContinueWatching : Kind
         data object Recommended : Kind
         data class Because(val videoId: String) : Kind
         data class ChannelK(val id: String) : Kind
@@ -52,7 +54,7 @@ class HomeModel(private val c: AppContainer) {
     private val stale = mutableSetOf<String>()
     val gridFocus = GridFocusMemory()
     private val loading = mutableSetOf<String>()
-    private var lastHistorySignature = ""
+    private var lastHistory: List<Video> = emptyList()
 
     val isEmpty get() = sections.isEmpty()
 
@@ -60,18 +62,25 @@ class HomeModel(private val c: AppContainer) {
     private val isChild get() = c.profiles.current?.isChild == true
 
     /** Rebuilds the menu when the profile or library changes; loaded content survives it. */
-    val reloadKey: String
+    val reloadKey
         get() = listOf(
-            c.settings.serverUrl, c.profiles.current?.id ?: "none", c.profiles.approvedChannels.size,
-            library.followed.size, library.blockedChannels.size, library.blockedVideoIds.size,
-            library.history.firstOrNull()?.id ?: "none", library.history.size,
-        ).joinToString("|")
+            c.settings.serverUrl, c.profiles.current, c.profiles.approvedChannels,
+            library.followed, library.blockedChannels, library.blockedVideoIds,
+            library.history, continuing.map { it.id },
+        )
+
+    private val continuing: List<Video>
+        get() = filtered(if (isChild) kidsHistory else library.history)
+            .filter { it.canContinue(library.resumePositions[it.id]) }
 
     internal fun section(id: String) = sections.firstOrNull { it.id == id }
 
     /** Built from what's already on the device, so it appears immediately. */
     fun buildMenu() {
         val built = mutableListOf<HomeSection>()
+        if (continuing.isNotEmpty()) {
+            built += HomeSection("continue", "Continue Watching", "play.fill", HomeSection.Group.MAIN, HomeSection.Kind.ContinueWatching)
+        }
         if (isChild) {
             if (kidsHistory.isNotEmpty()) {
                 built += HomeSection("recent", "Watch Again", "clock.arrow.circlepath", HomeSection.Group.MAIN, HomeSection.Kind.RecentlyWatched)
@@ -101,14 +110,13 @@ class HomeModel(private val c: AppContainer) {
     private fun apply(built: List<HomeSection>) {
         sections = built
         menu = buildList {
-            built.filter { it.group == HomeSection.Group.MAIN }.takeIf { it.isNotEmpty() }?.let { add(CategorySection(null, it.map(::item))) }
+            built.filter { it.group == HomeSection.Group.MAIN }.takeIf { it.isNotEmpty() }?.let { add(CategorySection(null, it.map(::item), id = "main")) }
             built.filter { it.group == HomeSection.Group.BECAUSE }.takeIf { it.isNotEmpty() }?.let { add(CategorySection("Because You Watched", it.map(::item))) }
             built.filter { it.group == HomeSection.Group.CHANNELS }.takeIf { it.isNotEmpty() }?.let { add(CategorySection("Channels", it.map(::item))) }
         }
 
-        val signature = "${library.history.firstOrNull()?.id ?: "none"}|${library.history.size}"
-        val historyChanged = signature != lastHistorySignature
-        lastHistorySignature = signature
+        val historyChanged = library.history != lastHistory
+        lastHistory = library.history
 
         val kept = mutableMapOf<String, List<Video>>()
         for (section in built) {
@@ -134,6 +142,7 @@ class HomeModel(private val c: AppContainer) {
     private fun item(s: HomeSection) = CategoryItem(s.id, s.title, s.symbol)
 
     private fun localVideos(kind: HomeSection.Kind): List<Video>? = when (kind) {
+        HomeSection.Kind.ContinueWatching -> continuing
         HomeSection.Kind.RecentlyWatched -> filtered(if (isChild) kidsHistory else library.history)
         is HomeSection.Kind.Because -> storedRelated(kind.videoId)?.let(::filtered)
         HomeSection.Kind.Recommended -> localRecommendations()
@@ -148,7 +157,7 @@ class HomeModel(private val c: AppContainer) {
         loading += id
         try {
             val videos = when (val kind = section.kind) {
-                HomeSection.Kind.RecentlyWatched -> localVideos(kind).orEmpty()
+                HomeSection.Kind.RecentlyWatched, HomeSection.Kind.ContinueWatching -> localVideos(kind).orEmpty()
                 HomeSection.Kind.Recommended -> recommendations()
                 is HomeSection.Kind.Because -> related(kind.videoId)
                 is HomeSection.Kind.ChannelK -> {
@@ -254,24 +263,26 @@ fun HomeScreen(c: AppContainer) {
                 "figure.child", "Nothing here yet",
                 "A grown-up can add channels in Options → Parental Controls, and they'll show up here.",
                 // tvOS centres it in the space below the top chrome.
-                modifier = Modifier.padding(top = 60.pt),
+                modifier = Modifier.padding(top = 60.pt), openMenu = LocalScreenModels.current.openMenu,
             )
         } else {
             Box(Modifier.fillMaxSize().padding(top = 60.pt), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(30.pt)) {
                     FTubeLogo(70)
                     Text(
-                        "Search for a video and play it. Your Home fills up with recommendations based on what you watch.",
+                        "Play a video to start getting recommendations in For You.",
                         fontSize = TvFont.body.ptSp, color = FColors.secondary, textAlign = TextAlign.Center,
                         modifier = Modifier.widthIn(max = 820.pt),
                     )
+                    CardButton("Open menu", LocalScreenModels.current.openMenu, symbol = "chevron.left")
                 }
             }
         }
         return
     }
 
-    CategoryLayout(model.menu, model.selectedId, onSelect = { model.selectedId = it }) { id ->
+    CategoryLayout(model.menu, model.selectedId, onSelect = { model.selectedId = it },
+        heading = if (c.profiles.current?.isChild == true) "Home" else "For You") { id ->
         val section = model.section(id) ?: return@CategoryLayout
         val videos = model.loaded[id]
         when {

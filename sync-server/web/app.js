@@ -12,6 +12,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
 const enc = encodeURIComponent;
 
 const ICONS = {
+  reset: '<path d="M4 10a8 8 0 1 1 1 7M4 4v6h6M12 8v5l3 2"/>',
+  sync: '<path d="M20 11a8 8 0 0 0-14-4L4 9m0-5v5h5m-5 4a8 8 0 0 0 14 4l2-2m0 5v-5h-5"/>',
   home: '<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
@@ -127,6 +129,7 @@ function setMe(v) {
 const auth = {
   get token() { return localStorage.getItem('ftube.token') || ''; },
   set token(v) {
+    if (v !== auth.token) resetSync();
     if (v) localStorage.setItem('ftube.token', v);
     else { localStorage.removeItem('ftube.token'); setMe(null); }
     setMediaCookie();
@@ -177,39 +180,112 @@ async function api(path, { method = 'GET', body, token = auth.token } = {}) {
   return data;
 }
 
-const db = { records: new Map(), cursor: 0, offset: 0, ready: false, syncing: null };
+const db = {
+  records: new Map(), pending: new Map(), cursor: 0, offset: 0, ready: false,
+  syncing: null, error: '', lastSuccess: 0, session: 0,
+};
 
-function ingest(r) { db.records.set(`${r.ns}/${r.key}`, r); }
+function resetSync() {
+  db.session++;
+  db.records.clear();
+  db.pending.clear();
+  db.cursor = db.offset = db.lastSuccess = 0;
+  db.ready = false;
+  db.error = '';
+  cache.clear();
+}
 
-async function syncNow(changes = []) {
-  // One round at a time; a change made meanwhile goes up with the next.
+function syncButton() {
+  const count = db.pending.size;
+  const label = db.error ? (count ? `${count} waiting` : 'Retry sync') : db.syncing ? 'Syncing' : 'Synced';
+  const detail = db.error || (db.lastSuccess ? `Last synced at ${new Date(db.lastSuccess).toLocaleTimeString()}` : label);
+  return `<button class="sync-btn ${db.error ? 'failed' : ''}" data-act="sync" title="${esc(detail)} · Sync now"
+    aria-label="${label}. Sync now">${icon('sync')}<span>${label}</span></button>`;
+}
+
+function paintSync() {
+  const btn = $('.sync-btn');
+  if (btn) btn.outerHTML = syncButton();
+}
+
+const recordId = (r) => `${r.ns}/${r.key}`;
+function ingest(r) {
+  db.records.set(recordId(r), r);
+  if (r.ns === 'setting' && r.key === 'mdbListAPIKey') {
+    for (const k of cache.keys()) if (k.startsWith('ratings:')) cache.delete(k);
+  }
+}
+
+async function syncNow() {
+  const session = db.session;
   while (db.syncing) await db.syncing.catch(() => {});
+  if (!auth.token || session !== db.session) return;
+  const batch = [...db.pending.values()];
   db.syncing = (async () => {
     let since = db.cursor, first = true, res;
+    let dirty = !db.ready;
     do {
       const sent = Date.now();
-      res = await api('/v1/sync', { method: 'POST', body: { device: deviceId, since, changes: first ? changes : [] } });
+      res = await api('/v1/sync', { method: 'POST', body: { device: deviceId, since, changes: first ? batch : [] } });
+      if (session !== db.session) return;
+      if (!Array.isArray(res.changes) || !Number.isSafeInteger(res.seq) || !Number.isFinite(res.now)) {
+        throw new Error('Invalid sync response');
+      }
       db.offset = res.now - (sent + Date.now()) / 2;
-      first = false;
-      res.changes.forEach(ingest);
+      if (first) {
+        // A second click while this request was in flight belongs to the next batch.
+        for (const r of batch) if (db.pending.get(recordId(r)) === r) db.pending.delete(recordId(r));
+        first = false;
+      }
+      for (const r of [...(res.conflicts || []), ...res.changes]) {
+        if (db.pending.has(recordId(r))) continue;
+        ingest(r);
+        dirty = true;
+      }
       since = res.seq;
     } while (res.more);
     db.cursor = since;
     db.ready = true;
+    db.error = '';
+    db.lastSuccess = Date.now();
+    if (dirty) {
+      changed();
+      if (pl.open) renderPlayerBar();
+    }
   })();
-  try { await db.syncing; } finally { db.syncing = null; }
-  changed();
+  paintSync();
+  try {
+    await db.syncing;
+  } catch (e) {
+    if (session === db.session) {
+      db.error = e.message;
+      if (!db.ready) changed();
+    }
+    throw e;
+  } finally {
+    db.syncing = null;
+    paintSync();
+  }
 }
 
 const now = () => Math.round(Date.now() + db.offset);
 
 async function write(changes) {
-  changes.forEach(ingest);   // show it at once; the server confirms
+  if (!auth.token || !db.ready) return;
+  for (const r of changes) {
+    const previous = db.records.get(recordId(r));
+    if (previous?.device === deviceId) r.updatedAt = Math.max(r.updatedAt, previous.updatedAt + 1);
+    r.device = deviceId;
+    db.pending.set(recordId(r), r);
+    ingest(r);
+  }
   changed();
   try {
-    await syncNow(changes);
+    await syncNow();
+    return changes.every((r) => !db.pending.has(recordId(r)));
   } catch (e) {
-    toast(`Couldn't save: ${e.message}`, true);
+    if (auth.token) toast('Sync interrupted. Keep this tab open to retry.', true);
+    return false;
   }
 }
 const put = (ns, key, value) => write([{ ns, key, value, updatedAt: now() }]);
@@ -372,9 +448,19 @@ async function watchTVs() {
   if (watchingTVs) return;
   watchingTVs = true;
   try {
+    let hint = db.cursor;
     while (auth.token && !document.hidden) {
       try {
-        applyDevices(await api(`/api/devices${tvs.version != null ? `?since=${tvs.version}` : ''}`));
+        const session = db.session;
+        const res = await api(`/api/devices${tvs.version != null ? `?since=${tvs.version}&syncSeq=${hint}` : ''}`);
+        if (session !== db.session) continue;
+        applyDevices(res);
+        // Keep polling TV controls even if a library update fails. Only /v1/sync
+        // advances the real cursor, so a failed update is safe to retry.
+        if (res.syncSeq != null && res.syncSeq !== hint) {
+          hint = res.syncSeq;
+          if (hint !== db.cursor) syncNow().catch(() => {});
+        }
       } catch {
         await new Promise((ok) => setTimeout(ok, 5000));
       }
@@ -399,7 +485,7 @@ async function withMagnet(item) {
 function payloadFor(item) {
   if (item.release) return { kind: 'magnet', magnet: item.release.magnet, title: item.release.title, ...(item.media ? { media: item.media } : {}) };
   const v = item.video;
-  if (v.torrent?.magnet) return { kind: 'magnet', magnet: v.torrent.magnet, title: v.title };
+  if (v.torrent?.magnet) return { kind: 'magnet', magnet: v.torrent.magnet, title: v.title, fileIndex: v.torrent.fileIndex };
   return { kind: 'youtube', videoId: v.id };
 }
 async function openPlaySheet(item, extra = {}) {
@@ -415,7 +501,7 @@ function renderSheet() {
   if (!pendingPlay) { el.innerHTML = ''; el.className = ''; return; }
   const last = localStorage.getItem('ftube.tv');
   const list = [...tvs.list].sort((a, b) => (b.online - a.online) || ((b.id === last) - (a.id === last)));
-  const p = currentProfile();
+  const p = pendingPlay.fromPlayer ? profiles().find((x) => x.id === pl.pid) : currentProfile();
   el.className = 'open';
   el.innerHTML = `<div class="scrim" data-act="closeSheet"></div>
     <div class="panel">
@@ -436,14 +522,19 @@ function renderSheet() {
 }
 async function sendToTV(devId) {
   const tv = tvs.list.find((t) => t.id === devId);
-  const p = currentProfile();
-  const body = { ...pendingPlay.payload, profile: p?.id };
+  const body = { ...pendingPlay.payload, profile: pendingPlay.fromPlayer ? pl.pid : currentProfile()?.id };
   const fromPlayer = pendingPlay.fromPlayer;
   pendingPlay = null;
   renderSheet();
   try {
     // A resume point written just before (a hand-off) has to be on the server first.
-    while (db.syncing) await db.syncing.catch(() => {});
+    if (fromPlayer) {
+      const t = Math.floor(pl.video.currentTime || 0);
+      if (body.kind === 'youtube') body.startSeconds = t;
+      else if (t >= 20) put('resume', `${pl.pid}/${pl.current.id}`, { seconds: t });
+    }
+    while (db.syncing) await db.syncing;
+    if (db.pending.size) await syncNow();
     await api(`/api/devices/${enc(devId)}/play`, { method: 'POST', body });
     localStorage.setItem('ftube.tv', devId);
     toast(`Sent to ${tv?.name || 'the TV'}`);
@@ -456,13 +547,16 @@ async function sendToTV(devId) {
 
 // region Cards
 
-function videoCard(v, { progress, removable } = {}) {
+function videoCard(v, { removable, continuing } = {}) {
   const p = currentProfile();
   const id = reg({ video: v });
   const isTorrent = !!v.torrent;
+  const position = p && get('resume', `${p.id}/${v.id}`)?.seconds;
+  const progress = canContinue(v, position) && v.lengthSeconds > 0 ? position / v.lengthSeconds : null;
+  const duration = progress ? `${Math.ceil((v.lengthSeconds - Math.round(position)) / 60)} min left` : dur(v.lengthSeconds);
   return `<article class="card">
     <div class="thumb" data-act="watch" data-item="${id}">${v.thumbnailUrl ? `<img src="${esc(v.thumbnailUrl)}" loading="lazy" alt="">` : `<div class="noimg">${icon(isTorrent ? 'magnet' : 'play')}</div>`}
-      ${v.lengthSeconds ? `<span class="dur">${dur(v.lengthSeconds)}</span>` : v.isLive ? '<span class="dur live">LIVE</span>' : ''}
+      ${v.lengthSeconds ? `<span class="dur">${duration}</span>` : v.isLive ? '<span class="dur live">LIVE</span>' : ''}
       ${progress != null ? `<div class="prog"><i style="width:${Math.min(100, progress * 100).toFixed(1)}%"></i></div>` : ''}
       <button class="fab" data-act="watch" data-item="${id}" aria-label="Watch">${icon('play')}</button>
       <button class="cast" data-act="play" data-item="${id}" title="Play on a TV" aria-label="Play on a TV">${icon('cast')}</button>
@@ -472,8 +566,9 @@ function videoCard(v, { progress, removable } = {}) {
       <div class="sub">${isTorrent ? `${icon('magnet', 'tiny')} Torrent` : v.authorId ? `<a href="#/channel/${esc(v.authorId)}">${esc(v.author)}</a>` : esc(v.author)}${v.publishedText ? ` · ${esc(v.publishedText)}` : ''}</div>
     </div>
     <div class="card-actions">
-      ${p && !isTorrent ? `<button class="icon-btn ${isLiked(p.id, v.id) ? 'on' : ''}" data-act="toggleLike" data-item="${id}" title="${isLiked(p.id, v.id) ? 'Liked' : 'Like'}">${icon(isLiked(p.id, v.id) ? 'likeOn' : 'like')}</button>` : ''}
-      ${p && !isTorrent ? `<button class="icon-btn ${isSaved(p.id, v.id) ? 'on' : ''}" data-act="toggleSave" data-item="${id}" title="${isSaved(p.id, v.id) ? 'Saved' : 'Save'}">${icon(isSaved(p.id, v.id) ? 'bookmarkOn' : 'bookmark')}</button>` : ''}
+      ${p ? `<button class="icon-btn ${isLiked(p.id, v.id) ? 'on' : ''}" data-act="toggleLike" data-item="${id}" title="${isLiked(p.id, v.id) ? 'Liked' : 'Like'}">${icon(isLiked(p.id, v.id) ? 'likeOn' : 'like')}</button>` : ''}
+      ${p ? `<button class="icon-btn ${isSaved(p.id, v.id) ? 'on' : ''}" data-act="toggleSave" data-item="${id}" title="${isSaved(p.id, v.id) ? 'Saved' : 'Save'}">${icon(isSaved(p.id, v.id) ? 'bookmarkOn' : 'bookmark')}</button>` : ''}
+      ${continuing && p?.kind !== 'CHILD' ? `<button class="icon-btn" data-act="resetProgress" data-item="${id}" title="Reset playback position" aria-label="Reset playback position">${icon('reset')}</button>` : ''}
       ${removable ? `<button class="icon-btn" data-act="forget" data-item="${id}" title="Remove from history">${icon('x')}</button>` : ''}
     </div>
   </article>`;
@@ -587,7 +682,7 @@ function shell(r, content) {
     <main>
       <header class="top">
         <a class="brand top-brand" href="#/home"><span class="logo">${icon('play')}</span>fTube</a>
-        <div class="top-actions">${remoteButton()}${accountMenu(p)}</div>
+        <div class="top-actions">${syncButton()}${remoteButton()}${accountMenu(p)}</div>
       </header>
       <div class="page">${content}</div>
     </main>
@@ -631,30 +726,39 @@ function kidBanner(p) {
   return `<div class="kid-banner">${icon('clock')}<span><b>${minutes(left)}</b> of ${st.limit} min left today</span><a href="#/family">Manage</a></div>`;
 }
 
+function canContinue(video, seconds) {
+  return !video.isLive && Number.isFinite(seconds) && seconds >= 20 &&
+    (!video.lengthSeconds || seconds <= video.lengthSeconds - 45);
+}
+
+function visibleHistory(p) {
+  const allowed = p.kind === 'CHILD' ? new Set(approved().map((ch) => ch.id)) : null;
+  return watchHistory(p.id).filter(({ video: v }) =>
+    (!allowed || allowed.has(v.authorId)) &&
+    !get('blockedVideo', `${p.id}/${v.id}`) && !get('blockedChannel', `${p.id}/${v.authorId}`));
+}
+
 function pageHome() {
   const p = currentProfile();
   if (!p) return '<div class="state">No profiles yet. Connect a TV to the sync server and they appear here.</div>';
-  const hist = watchHistory(p.id);
+  const hist = visibleHistory(p);
   const resume = resumeMap(p.id);
-  const cont = hist.filter((h) => {
-    const s = resume.get(h.video.id);
-    return s && h.video.lengthSeconds && s / h.video.lengthSeconds < 0.95;
-  }).slice(0, 20);
+  const cont = hist.filter((h) => canContinue(h.video, resume.get(h.video.id))).slice(0, 20);
   const sv = saved(p.id);
   const movies = all('movie').map((r) => r.value).filter((m) => !watchedMark(p.id, `movie:${m.tmdbId}`)).slice(0, 20);
   const shows = all('show').map((r) => r.value).slice(0, 20);
   const body = [
     p.kind === 'CHILD' ? kidBanner(p) : '',
-    row('Continue watching', cont.map((h) => videoCard(h.video, { progress: resume.get(h.video.id) / h.video.lengthSeconds })), '#/history'),
+    row('Continue watching', cont.map((h) => videoCard(h.video, { continuing: true })), '#/history?f=continue'),
     row('Up next', showsInProgress(p.id).slice(0, 12).map((id) => {
-      const e = useAsync(`tmdb:tv:${id}`, () => tmdb(`tv/${id}`, { append_to_response: 'external_ids' }));
+      const e = useAsync(`tmdb:tv:${id}`, () => tmdb(`tv/${id}`, { append_to_response: 'external_ids,content_ratings' }));
       const n = e.data && nextEpisode(p.id, e.data);
       return n ? upNextCard(e.data, n) : '';
     }).filter(Boolean), '#/shows'),
     row('Saved', sv.slice(0, 20).map((v) => videoCard(v)), '#/saved'),
     p.kind === 'CHILD' ? '' : row('Movies to watch', movies.map((m) => posterCard(m, 'movie')), '#/movies'),
     p.kind === 'CHILD' ? '' : row('Shows', shows.map((m) => posterCard(m, 'tv')), '#/shows'),
-    row('Recently watched', hist.slice(0, 20).map((h) => videoCard(h.video, { progress: resume.has(h.video.id) && h.video.lengthSeconds ? resume.get(h.video.id) / h.video.lengthSeconds : undefined })), '#/history'),
+    row('Recently watched', hist.slice(0, 20).map((h) => videoCard(h.video)), '#/history'),
   ].join('');
   return body.trim() ? body : `<div class="empty"><h2>Nothing here yet</h2><p>Watch something on a TV, or <a href="#/search">search</a> and play it from here.</p></div>`;
 }
@@ -668,6 +772,30 @@ function pageSaved(r) {
     <a class="${showLiked ? 'on' : ''}" href="#/saved?f=liked">Liked</a></div>`;
   const empty = showLiked ? 'Nothing liked yet. Use the thumbs-up on a video, here or on a TV.' : 'Nothing saved yet.';
   return `<h1>Saved</h1>${tabs}${list.length ? grid(list.map((v) => videoCard(v))) : `<div class="state">${empty}</div>`}`;
+}
+
+function searchNamespace(tab) {
+  return tab === 'youtube' ? 'searches' : tab === 'torrents' ? 'torrentSearches' : null;
+}
+
+function editRecent(tab, term, remove = false) {
+  const pid = currentProfile()?.id, ns = searchNamespace(tab);
+  if (!pid || !ns) return;
+  const old = get(ns, pid)?.terms || [];
+  const text = term.trim();
+  if (!remove && text.length < 2) return;
+  const terms = remove ? old.filter((t) => t !== term)
+    : [text, ...old.filter((t) => !text.toLowerCase().startsWith(t.trim().toLowerCase()))].slice(0, 20);
+  if (terms.length === old.length && terms.every((t, i) => t === old[i])) return;
+  return put(ns, pid, { terms });
+}
+
+function recentSearches(tab) {
+  const pid = currentProfile()?.id, ns = searchNamespace(tab);
+  const recent = pid && ns ? get(ns, pid)?.terms || [] : [];
+  return recent.length ? `<h3 class="muted">Recent searches</h3><div class="recent">${recent.map((t) =>
+    `<div><a href="#/search?${new URLSearchParams({ q: t, tab })}" data-recent="${esc(t)}">${icon('history', 'tiny')} ${esc(t)}</a>
+      <button class="icon-btn" data-act="removeRecent" data-term="${esc(t)}" aria-label="Remove ${esc(t)} from recent searches">${icon('x', 'tiny')}</button></div>`).join('')}</div>` : '';
 }
 
 function pageSearch(r) {
@@ -690,10 +818,7 @@ function pageSearch(r) {
     results = `<div class="seg">${[['all', 'All'], ['movies', 'Movies'], ['tv', 'TV']].map(([c, l]) =>
       `<a class="${c === cat ? 'on' : ''}" href="#/search?${new URLSearchParams({ q, tab, cat })}">${l}</a>`).join('')}</div>${releasesView(q, cat)}`;
   } else {
-    const p = currentProfile();
-    const recent = p ? [...(get('searches', p.id)?.terms || []), ...(get('torrentSearches', p.id)?.terms || [])] : [];
-    results = recent.length ? `<h3 class="muted">Recent on the TVs</h3><div class="recent">${[...new Set(recent)].slice(0, 16).map((t) =>
-      `<a href="#/search?${new URLSearchParams({ q: t, tab })}">${icon('history', 'tiny')} ${esc(t)}</a>`).join('')}</div>` : '';
+    results = `<div id="recents">${recentSearches(tab)}</div>`;
   }
   return `<form class="searchbar" data-form="search">
       ${icon('search')}<input name="q" value="${esc(q)}" placeholder="Search YouTube, movies, shows or torrents" autocomplete="off" enterkeyhint="search" ${q ? '' : 'autofocus'}>
@@ -821,14 +946,73 @@ function discoverCard(m, type) {
     <div class="ptitle">${esc(m.title)}</div><div class="sub">${esc(years)}<span class="votes"> · ${count(m.votes)} votes</span></div></a>`;
 }
 
+function ageRating(d) {
+  const regions = d.content_ratings?.results ?? d.release_dates?.results ?? [];
+  const rank = (v) => v.type === 3 ? 0 : v.type === 2 ? 1 : 2;
+  for (const country of ['SE', 'US', 'GB']) {
+    const row = regions.find((r) => r.iso_3166_1 === country);
+    if (!row) continue;
+    const dates = [...(row.release_dates ?? [])].sort((a, b) => rank(a) - rank(b));
+    const code = [row.rating, ...dates.map((v) => v.certification)].map((s) => s?.trim())
+      .find((s) => s && !/^(NR|N\/A|NOT RATED|UNRATED)$/i.test(s));
+    if (code) return `${country} ${code}`;
+  }
+  return '';
+}
+
+function allowTrailer(p, id, authorId) {
+  return p && p.kind !== 'CHILD' && /^[a-zA-Z0-9_-]{11}$/.test(id) &&
+    !get('blockedVideo', `${p.id}/${id}`) && (!authorId || !get('blockedChannel', `${p.id}/${authorId}`));
+}
+
+function movieTrailer(d, p) {
+  const officialName = (v) => /^Official Trailer$/i.test(v.name);
+  return (d.videos?.results ?? []).filter((v) =>
+    v.site === 'YouTube' && v.type === 'Trailer' && allowTrailer(p, v.key))
+    .sort((a, b) => !!b.official - !!a.official || officialName(b) - officialName(a) ||
+      (b.published_at || '').localeCompare(a.published_at || ''))[0];
+}
+
+function trailerButton(id, label) {
+  return `<button class="btn" data-act="trailer" data-video="${esc(id)}">${icon('play')} ${esc(label)}</button>`;
+}
+
+function trailerSearch(query, p) {
+  const q = `${query} official trailer`;
+  const e = useAsync(`yt:${q}`, () => api(`/api/youtube/search?q=${enc(q)}`));
+  return `<section class="block"><h2>YouTube trailers</h2>${asyncView(e, (data) => {
+    const clips = data.videos.filter((v) => allowTrailer(p, v.id, v.authorId) &&
+      !v.isLive && v.lengthSeconds > 0 && v.lengthSeconds <= 600 && /trailer/i.test(v.title));
+    return clips.length ? `<div class="btns">${clips.slice(0, 8).map((v) => trailerButton(v.id, v.title)).join('')}</div>`
+      : '<p class="sub">No trailers found.</p>';
+  })}</section>`;
+}
+
+function titleRatings(d, type) {
+  const imdbId = d.imdb_id || d.external_ids?.imdb_id;
+  const ir = /^tt\d+$/.test(imdbId) ? useAsync(`imdb:${imdbId}`, () => api(`/api/imdb?ids=${enc(imdbId)}`)) : null;
+  const rating = ir?.data?.[imdbId];
+  const kind = type === 'tv' ? 'show' : 'movie';
+  const extra = useAsync(`ratings:${kind}:${d.id}`, () => api(`/api/ratings?type=${kind}&id=${enc(d.id)}`)).data;
+  const score = rating?.rating ?? extra?.imdb;
+  const age = ageRating(d);
+  const badges = [];
+  if (score > 0 && score <= 10) {
+    const label = `IMDb <b>${score.toFixed(1)}/10</b>`;
+    badges.push(ir ? `<a class="imdb" href="https://www.imdb.com/title/${imdbId}/" target="_blank" rel="noopener">${label}${rating?.votes ? ` <small> · ${count(rating.votes)} votes</small>` : ''}</a>`
+      : `<span class="imdb">${label}</span>`);
+  } else if (d.vote_average) badges.push(`<span>TMDb <b>${d.vote_average.toFixed(1)}/10</b></span>`);
+  if (extra?.critics != null) badges.push(`<span>Rotten Tomatoes <b>${esc(extra.critics)}%</b></span>`);
+  if (age) badges.push(`<span>Age <b>${esc(age)}</b></span>`);
+  return badges.length ? `<div class="ratings">${badges.join('')}</div>` : '';
+}
+
 function heroHead(d, type) {
   const title = d.title ?? d.name;
   const year = (d.release_date || d.first_air_date || '').slice(0, 4);
   const inLib = !!get(type === 'tv' ? 'show' : 'movie', String(d.id));
   const p = currentProfile();
-  const imdbId = d.imdb_id || d.external_ids?.imdb_id;
-  const ir = imdbId ? useAsync(`imdb:${imdbId}`, () => api(`/api/imdb?ids=${enc(imdbId)}`)) : null;
-  const rating = ir?.data?.[imdbId];
+  const trailer = type === 'movie' ? movieTrailer(d, p) : null;
   const facts = type === 'tv'
     ? [year, `${d.number_of_seasons} season${d.number_of_seasons === 1 ? '' : 's'}`, d.status]
     : [year, d.runtime ? `${Math.floor(d.runtime / 60)}h ${d.runtime % 60}m` : '', (d.genres || []).map((g) => g.name).slice(0, 3).join(', ')];
@@ -837,12 +1021,13 @@ function heroHead(d, type) {
       ${d.poster_path ? `<img class="hero-poster" src="${img(d.poster_path)}" alt="">` : ''}
       <div class="grow">
         <h1>${esc(title)}</h1>
-        <div class="facts">${facts.filter(Boolean).map(esc).join(' · ')}${rating
-          ? ` · <a class="imdb" href="https://www.imdb.com/title/${esc(imdbId)}/" target="_blank" rel="noopener">IMDb <b>${rating.rating.toFixed(1)}</b></a> <small>${count(rating.votes)} votes</small>`
-          : d.vote_average ? ` · ★ ${d.vote_average.toFixed(1)}` : ''}</div>
+        <div class="facts">${facts.filter(Boolean).map(esc).join(' · ')}</div>
+        ${titleRatings(d, type)}
         <p class="overview">${esc(d.overview)}</p>
         <div class="btns">
           <button class="btn ${inLib ? '' : 'primary'}" data-act="${type === 'tv' ? 'toggleShow' : 'toggleMovie'}" data-id="${d.id}">${icon(inLib ? 'check' : 'plus')} ${inLib ? 'In library' : 'Add to library'}</button>
+          ${type === 'movie' && p && p.kind !== 'CHILD' ? (trailer ? trailerButton(trailer.key, 'Watch trailer') : '') +
+            `<a class="btn" href="#/movie/${d.id}?trailers=1">${icon('search')} ${trailer ? 'More trailers' : 'Find trailers'}</a>` : ''}
           ${type === 'movie' && p ? `<button class="btn ${watchedMark(p.id, `movie:${d.id}`) ? 'on' : ''}" data-act="toggleWatched" data-key="movie:${d.id}">${icon('check')} ${watchedMark(p.id, `movie:${d.id}`) ? 'Watched' : 'Mark watched'}</button>` : ''}
           ${type === 'tv' && p ? (() => {
             const n = nextEpisode(p.id, d);
@@ -855,12 +1040,14 @@ function heroHead(d, type) {
 
 function pageMovie(r) {
   const id = r.parts[1];
-  const e = useAsync(`tmdb:movie:${id}`, () => tmdb(`movie/${id}`));
+  const e = useAsync(`tmdb:movie:${id}`, () => tmdb(`movie/${id}`, { append_to_response: 'videos,release_dates' }));
   return asyncView(e, (d) => {
     const year = (d.release_date || '').slice(0, 4);
     const query = `${d.title} ${year}`.trim();
     const search = r.q.get('find') === '1';
+    const p = currentProfile();
     return `${heroHead(d, 'movie')}
+      ${r.q.has('trailers') && p && p.kind !== 'CHILD' ? trailerSearch(query, p) : ''}
       <section class="block"><div class="row-head"><h2>Releases</h2>
         ${search ? `<span class="sub">“${esc(query)}”</span>` : ''}</div>
         ${search ? releasesView(query, 'movies', { type: 'movie', id: Number(id) }) : `<a class="btn primary" href="#/movie/${id}?find=1">${icon('search')} Find releases</a><p class="sub">Searches Prowlarr. Pick one and it streams through TorrServer on the TV you choose.</p>`}
@@ -871,7 +1058,7 @@ function pageMovie(r) {
 function pageShow(r) {
   const id = r.parts[1];
   const p = currentProfile();
-  const e = useAsync(`tmdb:tv:${id}`, () => tmdb(`tv/${id}`, { append_to_response: 'external_ids' }));
+  const e = useAsync(`tmdb:tv:${id}`, () => tmdb(`tv/${id}`, { append_to_response: 'external_ids,content_ratings' }));
   return asyncView(e, (d) => {
     const seasons = (d.seasons || []).filter((s) => s.season_number > 0);
     // Open on the season this profile was last marking episodes in, else the first.
@@ -957,7 +1144,9 @@ function pageHistory(r) {
   if (!p) return '';
   const filter = r.q.get('f') || 'all';
   const resume = resumeMap(p.id);
-  const hist = watchHistory(p.id).filter((h) => filter === 'all' || (filter === 'torrents') === !!h.video.torrent);
+  const hist = filter === 'continue'
+    ? visibleHistory(p).filter((h) => canContinue(h.video, resume.get(h.video.id)))
+    : watchHistory(p.id).filter((h) => filter === 'all' || (filter === 'torrents') === !!h.video.torrent);
   const groups = [];
   for (const h of hist) {
     const label = dayLabel(h.watchedAt);
@@ -965,9 +1154,9 @@ function pageHistory(r) {
     groups[groups.length - 1].items.push(h);
   }
   return `<div class="page-head"><h1>History</h1>
-      <div class="seg">${[['all', 'All'], ['youtube', 'YouTube'], ['torrents', 'Torrents']].map(([f, l]) => `<a class="${f === filter ? 'on' : ''}" href="#/history?f=${f}">${l}</a>`).join('')}</div></div>
+      <div class="seg">${[['all', 'All'], ['continue', 'In progress'], ['youtube', 'YouTube'], ['torrents', 'Torrents']].map(([f, l]) => `<a class="${f === filter ? 'on' : ''}" href="#/history?f=${f}">${l}</a>`).join('')}</div></div>
     ${groups.length ? groups.map((g) => `<h3 class="muted">${esc(g.label)}</h3>${grid(g.items.map((h) => videoCard(h.video, {
-      removable: true, progress: resume.has(h.video.id) && h.video.lengthSeconds ? resume.get(h.video.id) / h.video.lengthSeconds : undefined,
+      removable: filter !== 'continue', continuing: filter === 'continue',
     })))}`).join('') : '<div class="state">No history.</div>'}`;
 }
 
@@ -992,7 +1181,7 @@ function pageFamily() {
         <div class="btns"><button class="btn sm" data-act="bonus" data-id="${esc(k.id)}">${icon('plus')} 15 minutes</button>
           <button class="btn sm" data-act="freshDay" data-id="${esc(k.id)}">Fresh day</button></div>` : ''}
       </div>`;
-    }).join('')}<p class="sub">Counted across every TV while a video plays. Changes reach the TVs within half a minute.</p></section>` : ''}
+    }).join('')}<p class="sub">Playback on all TVs and browsers counts toward the same daily limit.</p></section>` : ''}
 
     <section class="block"><div class="row-head"><h2>Profiles</h2><button class="btn sm" data-act="addProfile">${icon('plus')} Add</button></div>
       <div class="profile-list">${list.map((p) => `<div class="profile-row">${avatar(p)}<div class="grow"><b>${esc(p.name)}</b><div class="sub">${p.kind === 'CHILD' ? 'Kids' : 'Adult'}${p.pin ? ' · PIN' : ''}</div>
@@ -1051,7 +1240,7 @@ function pageTVs() {
 
 const SETTINGS = [
   ['Servers', [['serverURL', 'Invidious', 'http://192.168.1.118:3000'], ['torrServerURL', 'TorrServer', '192.168.1.105:8090'], ['prowlarrURL', 'Prowlarr', '192.168.1.105:9696']]],
-  ['Keys', [['prowlarrAPIKey', 'Prowlarr API key', '', true], ['tmdbAPIKey', 'TMDb API key', '', true], ['openSubtitlesAPIKey', 'OpenSubtitles API key', '', true],
+  ['Keys', [['prowlarrAPIKey', 'Prowlarr API key', '', true], ['tmdbAPIKey', 'TMDb API key', '', true], ['mdbListAPIKey', 'MDBList API key (Rotten Tomatoes)', '', true], ['openSubtitlesAPIKey', 'OpenSubtitles API key', '', true],
     ['openSubtitlesUsername', 'OpenSubtitles username', ''], ['openSubtitlesPassword', 'OpenSubtitles password', '', true]]],
 ];
 
@@ -1105,12 +1294,30 @@ let navBack = false;
 function render() {
   const app = $('#app');
   if (!auth.token) { app.innerHTML = pageLogin(); return; }
-  if (!db.ready) { app.innerHTML = '<div class="state full"><span class="spinner"></span>Loading…</div>'; return; }
+  if (!db.ready) {
+    app.innerHTML = db.error
+      ? `<div class="state full"><div><p>Couldn’t load your library.</p><button class="btn" data-act="sync">Retry sync</button></div></div>`
+      : '<div class="state full"><span class="spinner"></span>Loading…</div>';
+    return;
+  }
   items = new Map();
   const r = route();
   const page = PAGES[r.name] || pageHome;
   const scrollY = window.scrollY;
+  // A progress update from another screen shouldn't send the viewer back to
+  // the first poster of every row.
+  const offsets = new Map();
+  if (location.hash === lastRoute) {
+    for (const el of app.querySelectorAll('.row .scroller')) {
+      if (el.scrollLeft) offsets.set(el.previousElementSibling.textContent, el.scrollLeft);
+    }
+  }
   app.innerHTML = shell(r, page(r));
+  if (offsets.size) {
+    for (const el of app.querySelectorAll('.row .scroller')) {
+      el.scrollLeft = offsets.get(el.previousElementSibling.textContent) || 0;
+    }
+  }
   if (location.hash !== lastRoute) {
     // Back to a page: where it was left. A link: the top.
     scrollMemo.set(lastRoute, scrollY);
@@ -1129,6 +1336,9 @@ function scheduleRender() {
     renderQueued = false;
     // Don't yank a field out from under someone typing; render once they leave it.
     const a = document.activeElement;
+    if (a?.closest('.searchbar') && $('#recents')) {
+      $('#recents').innerHTML = recentSearches(route().q.get('tab') || 'youtube');
+    }
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !a.closest('#sheet')) { needsRender = true; return; }
     if ($('#sheet .editor')) { needsRender = true; return; }
     render();
@@ -1143,8 +1353,23 @@ function changed() { scheduleRender(); }
 // region Actions
 
 const actions = {
+  sync: async () => {
+    if (!db.ready) return start();
+    await syncNow();
+    toast('Library synced');
+  },
+  removeRecent: (el) => editRecent(route().q.get('tab') || 'youtube', el.dataset.term, true),
+  resetProgress: (el) => {
+    const video = items.get(el.dataset.item).video;
+    del('resume', `${currentProfile().id}/${video.id}`);
+    toast('Playback position reset');
+  },
   searchAgain: (el) => { cache.delete(el.dataset.key); render(); },
   play: async (el) => { const item = await withMagnet(items.get(el.dataset.item)); if (item) openPlaySheet(item); },
+  trailer: (el) => {
+    const id = el.dataset.video;
+    if (allowTrailer(currentProfile(), id)) return watchHere({ video: { id }, trailer: true }, { start: 0 });
+  },
   watch: async (el) => { const item = await withMagnet(items.get(el.dataset.item)); if (item) watchHere(item); },
   watchHere: () => {
     const item = pendingPlay?.item;
@@ -1298,7 +1523,7 @@ const actions = {
     await api(`/api/devices/${enc(el.dataset.dev)}`, { method: 'DELETE' }).catch((e) => toast(e.message, true));
     await loadTVs();
   },
-  signOut: () => { acctOpen = false; auth.token = ''; db.records.clear(); db.cursor = 0; db.ready = false; render(); },
+  signOut: () => { acctOpen = false; auth.token = ''; render(); },
   inviteProfile: async (el) => {
     const p = profiles().find((x) => x.id === el.dataset.id);
     if (!p) return;
@@ -1326,11 +1551,12 @@ const actions = {
     const p = currentProfile();
     if (!p) return;
     const on = !!el.dataset.on;
-    for (const n of el.dataset.eps.split(',')) {
+    const updates = [];
+    for (const n of el.dataset.eps.split(',').filter(Boolean)) {
       const key = `${p.id}/tv:${el.dataset.show}:s${el.dataset.season}e${n}`;
-      if (on && !get('mediaWatched', key)) put('mediaWatched', key, { on: true });
-      if (!on && get('mediaWatched', key)) del('mediaWatched', key);
+      if (on !== !!get('mediaWatched', key)) updates.push(['mediaWatched', key, { on: true }]);
     }
+    if (updates.length) return on ? putMany(updates) : delMany(updates);
   },
 };
 
@@ -1373,7 +1599,6 @@ async function redeemSignin(code) {
   if (auth.token && !isMember() && !confirm('This browser is signed in with the household token. Sign it in as a family member instead?')) return;
   try {
     const d = await api('/api/signin', { method: 'POST', body: { code, device: deviceLabel() }, token: '' });
-    db.records.clear(); db.cursor = 0; db.ready = false;
     auth.token = d.token;
     localStorage.setItem('ftube.profile', d.profile);
     setMe({ role: 'member', profile: d.profile, device: deviceLabel() });
@@ -1402,6 +1627,7 @@ const forms = {
     const q = f.q.value.trim();
     if (!q) return;
     f.q.blur();
+    editRecent(f.tab.value, q);
     location.hash = `#/search?${new URLSearchParams({ q, tab: f.tab.value })}`;
   },
   profile(f) {
@@ -1429,7 +1655,7 @@ const forms = {
     const langs = f.subtitleLanguages.value.split(/[,\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
     if (JSON.stringify(langs) !== JSON.stringify(get('setting', 'subtitleLanguages'))) changes.push(['setting', 'subtitleLanguages', langs]);
     if (!changes.length) return toast('Nothing changed.');
-    putMany(changes).then(() => toast('Saved: the TVs pick it up on their next sync.'));
+    putMany(changes).then((ok) => { if (ok) toast('Settings synced'); });
   },
 };
 
@@ -1457,6 +1683,8 @@ document.addEventListener('click', (ev) => {
     acctOpen = false;
     $('.acct')?.classList.remove('open');
   }
+  const recent = ev.target.closest('[data-recent]');
+  if (recent) editRecent(route().q.get('tab') || 'youtube', recent.dataset.recent);
   const el = ev.target.closest('[data-act]');
   if (!el) return;
   ev.preventDefault();
@@ -2419,12 +2647,12 @@ function setBusy() {
 function renderPlayerBar() {
   const v = pl.current;
   if (!v) return;
+  $('#player .pl-tv').hidden = pl.trailer;
   $('#player .pl-title').textContent = v.title || '';
   $('#player .pl-sub').textContent = v.torrent ? 'Torrent' : v.author || '';
   const key = `${pl.pid}/${v.id}`;
   const likeBtn = $('#player .pl-like'), saveBtn = $('#player .pl-save');
-  const yt = !v.torrent;
-  likeBtn.hidden = !yt;
+  likeBtn.hidden = false;
   likeBtn.classList.toggle('on', !!get('liked', key));
   likeBtn.innerHTML = icon(get('liked', key) ? 'likeOn' : 'like');
   saveBtn.classList.toggle('on', !!get('saved', key));
@@ -2461,8 +2689,7 @@ window.addEventListener('popstate', () => {
 
 function resumePoint(id, length) {
   const s = get('resume', `${pl.pid}/${id}`)?.seconds;
-  if (!s || s < 20 || (length && s > length - 45)) return 0;
-  return s;
+  return canContinue({ lengthSeconds: length }, s) ? s : 0;
 }
 
 function seekOnLoad(t) {
@@ -2489,9 +2716,9 @@ async function watchHere(item, { start, tracks } = {}) {
   setMediaCookie();
   playerShell();
   resetMedia();
-  Object.assign(pl, { open: true, pid: p.id, recorded: false, torrent: null, lastSave: 0, lastTick: 0, done: false, sub: null, media: null, audio: 0,
+  Object.assign(pl, { open: true, pid: p.id, trailer: !!item.trailer, recorded: false, torrent: null, lastSave: 0, lastTick: 0, done: false, sub: null, media: null, audio: 0,
     handoff: memoryFromTracks(tracks) });
-  pl.gen++;
+  const generation = ++pl.gen;
   subs.results = null;
   subs.error = '';
   pl.current = item.release
@@ -2503,7 +2730,10 @@ async function watchHere(item, { start, tracks } = {}) {
   setStatus('<span class="spinner"></span>');
   try {
     if (item.release || item.video?.torrent) await startTorrent(item, start);
-    else await startYouTube(start);
+    else {
+      await startYouTube(start, generation);
+      if (generation !== pl.gen) return;
+    }
     previewFor(pl.current); // fetches YouTube's storyboard ahead of the first hover
     renderPlayerBar();
     if ('mediaSession' in navigator && window.MediaMetadata) {
@@ -2515,23 +2745,27 @@ async function watchHere(item, { start, tracks } = {}) {
     }
     pl.video.play().catch(() => {});
   } catch (e) {
-    setStatus(esc(e.message), true);
+    if (item.release || item.video?.torrent || generation === pl.gen) setStatus(esc(e.message), true);
   }
 }
 
-async function startYouTube(start) {
+async function startYouTube(start, generation) {
   let v = pl.current;
   if (!v.title || !v.author) {
     v = { ...(await api(`/api/youtube/video?id=${enc(v.id)}`)), ...Object.fromEntries(Object.entries(v).filter(([, x]) => x)) };
+    if (generation !== pl.gen) return;
+    if (pl.trailer && !allowTrailer(currentProfile(), v.id, v.authorId)) throw Error('This trailer is hidden on this profile.');
     pl.current = v;
     renderPlayerBar();
   }
   const base = `/api/watch/yt/${enc(v.id)}`;
   const info = await api(`${base}/info`);
+  if (generation !== pl.gen) return;
   if (!v.lengthSeconds) v.lengthSeconds = info.lengthSeconds;
   const at = start ?? resumePoint(v.id, v.lengthSeconds);
   const video = pl.video;
   await playHLS(`${base}/master.m3u8`, at);
+  if (generation !== pl.gen) return;
   setBusy();
   for (const c of info.captions || []) {
     const t = document.createElement('track');
@@ -2693,6 +2927,7 @@ async function switchAudio(i) {
 
 /** The history entry, written when playback actually starts — as the TVs do. */
 function recordWatch(update = false) {
+  if (pl.trailer) return;
   const v = pl.current;
   if (!v?.id || (pl.recorded && !update)) return;
   const key = `${pl.pid}/${v.id}`;
@@ -2724,6 +2959,7 @@ function checkFinished() {
 
 /** Where it was left, with the TVs' rules: not the first 20 seconds, not the last 45. */
 function saveProgress() {
+  if (pl.trailer) return;
   const v = pl.video, cur = pl.current;
   if (!pl.open || !cur?.id || !pl.pid || !v) return;
   pl.lastSave = Date.now();
@@ -2777,6 +3013,7 @@ function playerToggle(ns) {
 /** Hands over to a TV from where this is: YouTube says where to start; a torrent's TV picks
  *  up the resume point written just before. */
 function playerToTV() {
+  if (pl.trailer) return;
   const v = pl.current;
   if (!v?.id) return;
   saveProgress();
@@ -2785,10 +3022,7 @@ function playerToTV() {
     subs.saveTimer = 0;
     rememberTrack({ subtitleDelay: pl.sub.delay || undefined });
   }
-  const t = Math.floor(pl.video.currentTime || 0);
-  const payload = v.torrent ? { kind: 'magnet', magnet: v.torrent.magnet, title: v.title, ...(pl.torrent?.watch ? { media: pl.torrent.watch } : {}) }
-    : { kind: 'youtube', videoId: v.id, ...(t > 5 ? { startSeconds: t } : {}) };
-  if (v.torrent && t >= 20) put('resume', `${pl.pid}/${v.id}`, { seconds: t });
+  const payload = pl.torrent?.watch ? { media: pl.torrent.watch } : {};
   openPlaySheet({ video: v }, { payload, fromPlayer: true });
 }
 
@@ -2797,6 +3031,7 @@ function closePlayer() {
   saveProgress();
   if (pl.pushed) { pl.pushed = false; history.back(); }
   pl.open = false;
+  pl.trailer = false;
   clearTimeout(pl.ctlTimer);
   if (fsElement()) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
   if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
@@ -2814,7 +3049,19 @@ function closePlayer() {
   renderRemote();
 }
 
-window.addEventListener('pagehide', () => saveProgress());
+window.addEventListener('pagehide', () => {
+  saveProgress();
+  // A normal fetch can be cancelled on navigation. Replay the exact pending timestamps
+  // so either request can land first without a second change on the server.
+  if (!auth.token || !db.pending.size) return;
+  const body = JSON.stringify({ device: deviceId, since: db.cursor, changes: [...db.pending.values()] });
+  if (new Blob([body]).size < 64000) {
+    fetch('/v1/sync', {
+      method: 'POST', keepalive: true, body,
+      headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
+    }).catch(() => {});
+  }
+});
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveProgress(); });
 
 // endregion
@@ -3220,22 +3467,35 @@ async function start() {
   }
   setMediaCookie();
   if (!auth.token) return render();
+  db.error = '';
   render();
+  clearInterval(poller);
+  const session = db.session;
   try {
-    setMe(await api('/api/me'));
+    const account = await api('/api/me');
+    if (db.session !== session) return;
+    setMe(account);
     await syncNow();
   } catch (e) {
-    if (auth.token) toast(`Can't reach the server: ${e.message}`, true);
+    if (db.session !== session) return;
+    db.error = e.message;
   }
+  if (db.session !== session) return;
   render();
-  watchTVs();
-  clearInterval(poller);
-  poller = setInterval(() => { if (!document.hidden && auth.token) syncNow().catch(() => {}); }, 15000);
+  if (db.ready) watchTVs();
+  poller = setInterval(refreshLibrary, 15000);
 }
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden || !auth.token || !db.ready) return;
+
+function refreshLibrary() {
+  if (document.hidden || !auth.token) return;
+  if (!db.ready) return start();
   syncNow().catch(() => {});
   watchTVs();
+}
+document.addEventListener('visibilitychange', refreshLibrary);
+window.addEventListener('online', refreshLibrary);
+window.addEventListener('storage', (e) => {
+  if (e.key === 'ftube.token') { resetSync(); location.reload(); }
 });
 start();
 

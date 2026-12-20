@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +42,7 @@ private enum class OptionsPage(val title: String, val symbol: String) {
     SERVER("Server", "server.rack"),
     PLAYBACK("Playback", "play.rectangle"),
     TORRENTS("Torrent Streaming", "arrow.down.circle"),
+    RATINGS("Ratings", "star.fill"),
     SUBTITLES("Subtitles", "captions.bubble"),
     REMOTE("Send from Phone", "iphone"),
     SYNC("Sync Across TVs", "arrow.triangle.2.circlepath"),
@@ -58,23 +60,29 @@ fun OptionsScreen(c: AppContainer) {
     val models = LocalScreenModels.current
     val sections = remember {
         listOf(
-            CategorySection(null, listOf(OptionsPage.SERVER, OptionsPage.PLAYBACK, OptionsPage.TORRENTS, OptionsPage.SUBTITLES, OptionsPage.REMOTE, OptionsPage.SYNC).map { it.item }),
+            CategorySection(null, listOf(OptionsPage.SERVER, OptionsPage.PLAYBACK, OptionsPage.TORRENTS, OptionsPage.RATINGS, OptionsPage.SUBTITLES, OptionsPage.REMOTE, OptionsPage.SYNC).map { it.item }),
             CategorySection("Privacy & Family", listOf(OptionsPage.SPONSORBLOCK, OptionsPage.PARENTAL, OptionsPage.HIDDEN).map { it.item }),
             CategorySection(null, listOf(OptionsPage.ABOUT.item)),
         )
     }
-    CategoryLayout(sections, models.optionsPage, onSelect = { models.optionsPage = it }) { id ->
-        when (OptionsPage.valueOf(id.uppercase())) {
-            OptionsPage.SERVER -> ServerPage(c)
-            OptionsPage.PLAYBACK -> PlaybackPage(c)
-            OptionsPage.TORRENTS -> TorrentPage(c)
-            OptionsPage.SUBTITLES -> SubtitlePage(c)
-            OptionsPage.REMOTE -> RemotePage(c)
-            OptionsPage.SYNC -> SyncPage(c)
-            OptionsPage.SPONSORBLOCK -> SponsorBlockPage(c)
-            OptionsPage.PARENTAL -> ParentalControlsPage(c)
-            OptionsPage.HIDDEN -> HiddenPage(c)
-            OptionsPage.ABOUT -> AboutPage()
+    CategoryLayout(sections, models.optionsPage, onSelect = { models.optionsPage = it }, heading = "Options") { id ->
+        val page = OptionsPage.valueOf(id.uppercase())
+        Column(Modifier.padding(top = (TOP_CHROME + 20).pt)) {
+            Text(page.title, fontSize = 46.ptSp, fontWeight = FontWeight.Bold, color = Color.White,
+                modifier = Modifier.padding(start = 40.pt, bottom = 10.pt))
+            when (page) {
+                OptionsPage.SERVER -> ServerPage(c)
+                OptionsPage.PLAYBACK -> PlaybackPage(c)
+                OptionsPage.TORRENTS -> TorrentPage(c)
+                OptionsPage.RATINGS -> RatingsPage(c)
+                OptionsPage.SUBTITLES -> SubtitlePage(c)
+                OptionsPage.REMOTE -> RemotePage(c)
+                OptionsPage.SYNC -> SyncPage(c)
+                OptionsPage.SPONSORBLOCK -> SponsorBlockPage(c)
+                OptionsPage.PARENTAL -> ParentalControlsPage(c)
+                OptionsPage.HIDDEN -> HiddenPage(c)
+                OptionsPage.ABOUT -> AboutPage()
+            }
         }
     }
 }
@@ -226,6 +234,44 @@ private fun TorrentPage(c: AppContainer) {
                 "Only show releases this TV can play", s.hideUnplayableReleases,
                 "Hides releases this TV can't decode in hardware (it handles $decodes), and 4K when the screen is smaller.",
             ) { s.hideUnplayableReleases = it }
+        }
+    }
+}
+
+@Composable
+private fun RatingsPage(c: AppContainer) {
+    val settings = c.settings
+    var key by remember(settings.mdbListApiKey) { mutableStateOf(settings.mdbListApiKey) }
+    var status by remember { mutableStateOf<TestResult>(TestResult.Untested) }
+    val scope = rememberCoroutineScope()
+    fun save() {
+        val draft = key.trim()
+        if (status == TestResult.Testing) return
+        if (draft.isBlank()) {
+            settings.mdbListApiKey = ""
+            status = TestResult.Ok("MDBList disabled.")
+            return
+        }
+        status = TestResult.Testing
+        scope.launch {
+            val result = attempt { c.ratings.test(draft) }
+            if (draft != key.trim()) return@launch
+            status = result.fold({
+                settings.mdbListApiKey = draft
+                TestResult.Ok("Connected to MDBList.")
+            }, { TestResult.Failed("Couldn’t verify this key. Check your connection and MDBList account.") })
+        }
+    }
+    FormPage {
+        FormSection("Rotten Tomatoes") {
+            TvTextField(key, { key = it; status = TestResult.Untested }, "MDBList API key",
+                Modifier.fillMaxWidth(), secret = true, onSubmit = ::save)
+            FormButton("Save & Test", "checkmark.circle", onClick = ::save)
+            FormStatus(status)
+            FormCaption("For critic scores, get a key from mdblist.com → Preferences → API. This key is shared across your synced devices. Clear it and save to disable.")
+        }
+        FormSection("Movie and show details") {
+            FormCaption("IMDb scores come from your sync server. Age ratings use Sweden first, then the US or UK. The country is shown with each classification.")
         }
     }
 }
