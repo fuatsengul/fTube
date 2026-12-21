@@ -166,28 +166,83 @@ var (
 type episodeRef struct {
 	Season  int `json:"season"`
 	Episode int `json:"episode,omitempty"`
+	// Absolute counts episodes from the show's first, for releases numbered that way: Turkish
+	// series are mostly "Bölüm 80", not S03E12. Zero when it isn't known.
+	Absolute int `json:"absolute,omitempty"`
 }
 
 // searchPlan is the queries a search sends. The first is what was asked for and is kept as
-// it comes; the others are only there for the releases that contain the episode.
-func searchPlan(q string) (queries []string, ep *episodeRef) {
+// it comes; the others are only there for the releases that contain the episode. alts are the
+// title's other names (the original-language one first): releases of a Turkish or Korean show
+// carry those, never the English name TMDb gives it.
+func searchPlan(q string, alts ...string) (queries []string, ep *episodeRef) {
 	q = cleanQuery(q)
+	name, suffix := q, ""
 	if m := episodeQuery.FindStringSubmatch(q); m != nil {
 		s, _ := strconv.Atoi(m[2])
 		e, _ := strconv.Atoi(m[3])
-		return []string{q, fmt.Sprintf("%s S%02d", m[1], s), m[1]}, &episodeRef{Season: s, Episode: e}
-	}
-	if m := seasonQuery.FindStringSubmatch(q); m != nil {
+		name, ep = m[1], &episodeRef{Season: s, Episode: e}
+	} else if m := seasonQuery.FindStringSubmatch(q); m != nil {
 		s, _ := strconv.Atoi(m[2])
-		return []string{q, m[1]}, &episodeRef{Season: s}
+		name, ep = m[1], &episodeRef{Season: s}
+	} else if m := queryYear.FindStringSubmatch(q); m != nil {
+		name, suffix = m[1], " "+m[2] // a film's year stays with each of its names
 	}
-	return []string{q}, nil
+	queries = []string{q}
+	seen := map[string]bool{fold(strings.ToLower(name)): true}
+	added := 0
+	for _, alt := range alts {
+		for _, a := range []string{alt, beforeSubtitle(alt)} {
+			a = cleanQuery(fold(a))
+			k := strings.ToLower(a)
+			if a == "" || seen[k] || added == 2 {
+				continue
+			}
+			seen[k] = true
+			added++
+			queries = append(queries, a+suffix)
+		}
+	}
+	if ep != nil {
+		if ep.Episode > 0 {
+			queries = append(queries, fmt.Sprintf("%s S%02d", name, ep.Season))
+		}
+		queries = append(queries, name)
+	}
+	return queries, ep
 }
 
+var queryYear = regexp.MustCompile(`^(.+?) ((?:19|20)\d\d)$`)
+
+// beforeSubtitle is a title without what follows its colon: "Çekiç ve Gül: Bir Behzat Ç.
+// Hikayesi" is released as "Cekic ve Gul …", and indexers want every word they're given.
+func beforeSubtitle(title string) string {
+	if i := strings.IndexAny(title, ":–"); i > 2 {
+		return title[:i]
+	}
+	return title
+}
+
+// fold spells a title without diacritics, the way release names are written: "Çekiç ve Gül"
+// is "Cekic ve Gul".
+func fold(s string) string { return folder.Replace(s) }
+
+var folder = strings.NewReplacer(
+	"ç", "c", "Ç", "C", "ğ", "g", "Ğ", "G", "ı", "i", "İ", "I", "ö", "o", "Ö", "O", "ş", "s", "Ş", "S",
+	"ü", "u", "Ü", "U", "â", "a", "Â", "A", "î", "i", "Î", "I", "û", "u", "Û", "U",
+	"á", "a", "à", "a", "ä", "a", "ã", "a", "å", "a", "é", "e", "è", "e", "ê", "e", "ë", "e",
+	"í", "i", "ì", "i", "ï", "i", "ó", "o", "ò", "o", "ô", "o", "õ", "o", "ú", "u", "ù", "u",
+	"ñ", "n", "ß", "ss", "ø", "o", "æ", "ae", "œ", "oe", "č", "c", "š", "s", "ž", "z", "ł", "l",
+	"Á", "A", "É", "E", "Í", "I", "Ó", "O", "Ú", "U", "Ñ", "N",
+)
+
 var (
-	anyEpisode   = regexp.MustCompile(`(?i)\bS(\d{1,2}) ?E(\d{1,3})(?:(?: ?- ?| ?)E?(\d{1,3}))?\b|\b(\d{1,2})x(\d{2,3})\b`)
+	// "B" is Turkish "Bölüm" (episode): "S01B05".
+	anyEpisode   = regexp.MustCompile(`(?i)\bS(\d{1,2}) ?[EB](\d{1,3})(?:(?: ?- ?| ?)[EB]?(\d{1,3}))?\b|\b(\d{1,2})x(\d{2,3})\b`)
+	sezonBolum   = regexp.MustCompile(`(?i)\b(?:(\d{1,2})\.?\s*Sezon|Sezon\s*(\d{1,2}))[ -]*(?:(\d{1,3})\.?\s*Bolum|Bolum\s*(\d{1,3}))\b`)
 	seasonTag    = regexp.MustCompile(`(?i)\bS(\d{1,2})(?: ?- ?S?(\d{1,2}))?\b`)
-	seasonWord   = regexp.MustCompile(`(?i)\bSeasons? ?(\d{1,2})(?: ?(?:-|to|&) ?(\d{1,2}))?\b`)
+	seasonWord   = regexp.MustCompile(`(?i)\b(?:Seasons?|Sezon) ?(\d{1,2})(?: ?(?:-|to|&) ?(\d{1,2}))?\b|\b(\d{1,2})\.?\s*Sezon\b`)
+	bolum        = regexp.MustCompile(`(?i)\bBolum\s*(\d{1,4})\b|\b(\d{1,4})\.?\s*Bolum\b`)
 	completeWord = regexp.MustCompile(`(?i)\b(complete|collection|integrale|batch)\b`)
 	numberRange  = regexp.MustCompile(`(?:^|[ \[(])0*(\d{1,4}) ?[-~] ?0*(\d{1,4})(?:[ \])]|$)`)
 )
@@ -195,7 +250,12 @@ var (
 // matchEpisode says whether a release named title contains the episode (or, for Episode 0,
 // the season), and whether it's a pack of several.
 func matchEpisode(title string, ep episodeRef) (ok, pack bool) {
-	t := strings.NewReplacer(".", " ", "_", " ").Replace(title)
+	t := strings.NewReplacer(".", " ", "_", " ").Replace(fold(title))
+	if m := sezonBolum.FindStringSubmatch(t); m != nil {
+		// "Behzat C 4 Sezon 3 Bolum": a named episode in Turkish.
+		s, e := atoi(m[1]+m[2]), atoi(m[3]+m[4])
+		return ep.Episode > 0 && s == ep.Season && e == ep.Episode, false
+	}
 	if ms := anyEpisode.FindAllStringSubmatch(t, -1); ms != nil {
 		// Named episodes: only these count, so S02E05 never passes for S01E05.
 		for _, m := range ms {
@@ -218,6 +278,9 @@ func matchEpisode(title string, ep episodeRef) (ok, pack bool) {
 	seasons := append(seasonTag.FindAllStringSubmatch(t, -1), seasonWord.FindAllStringSubmatch(t, -1)...)
 	for _, m := range seasons {
 		from, to := atoi(m[1]), atoi(m[2])
+		if len(m) > 3 && m[3] != "" {
+			from = atoi(m[3]) // "4. Sezon"
+		}
 		if to == 0 {
 			to = from
 		}
@@ -227,6 +290,14 @@ func matchEpisode(title string, ep episodeRef) (ok, pack bool) {
 	}
 	if len(seasons) > 0 {
 		return false, false // packs of other seasons
+	}
+	if m := bolum.FindStringSubmatch(strings.ReplaceAll(t, "-", " ")); m != nil && ep.Episode > 0 {
+		// "Yali Capkini Bolum 80": counted from the first episode of the show.
+		n, want := atoi(m[1]+m[2]), ep.Absolute
+		if want == 0 && ep.Season == 1 {
+			want = ep.Episode
+		}
+		return want > 0 && n == want, false
 	}
 	if ep.Season == 1 && ep.Episode > 0 {
 		// Anime is numbered from the first episode on: "[Group] Name - 05 (1080p)".
@@ -250,6 +321,96 @@ func matchEpisode(title string, ep episodeRef) (ok, pack bool) {
 
 func atoi(s string) int {
 	n, _ := strconv.Atoi(s)
+	return n
+}
+
+// mediaNames is a film's or show's other names from TMDb (ref "movie:10378" or "tv:209475"):
+// the original-language title first, then what the country it's from calls it. For a show,
+// also how many episodes each season has. Kept for a day; nothing when TMDb can't be asked.
+func (s *server) mediaNames(ref string) (alts []string, seasons map[int]int) {
+	kind, id, ok := strings.Cut(ref, ":")
+	if !ok || (kind != "movie" && kind != "tv") || !digits.MatchString(id) {
+		return nil, nil
+	}
+	namesCache.Lock()
+	if c, ok := namesCache.m[ref]; ok && time.Since(c.at) < 24*time.Hour {
+		namesCache.Unlock()
+		return c.alts, c.seasons
+	}
+	namesCache.Unlock()
+	key := s.setting("tmdbAPIKey")
+	if key == "" {
+		return nil, nil
+	}
+	var raw struct {
+		OriginalTitle string   `json:"original_title"`
+		OriginalName  string   `json:"original_name"`
+		Origin        []string `json:"origin_country"`
+		Seasons       []struct {
+			Number   int `json:"season_number"`
+			Episodes int `json:"episode_count"`
+		} `json:"seasons"`
+		Alternative struct {
+			Titles  []tmdbAltTitle `json:"titles"`  // films
+			Results []tmdbAltTitle `json:"results"` // shows
+		} `json:"alternative_titles"`
+	}
+	u := "https://api.themoviedb.org/3/" + kind + "/" + id + "?append_to_response=alternative_titles&api_key=" + url.QueryEscape(key)
+	if err := getJSON(quickHTTP, u, nil, &raw); err != nil {
+		return nil, nil
+	}
+	alts = append(alts, raw.OriginalTitle+raw.OriginalName)
+	for _, t := range append(raw.Alternative.Titles, raw.Alternative.Results...) {
+		if len(raw.Origin) > 0 && t.Country == raw.Origin[0] && t.Type == "" {
+			alts = append(alts, t.Title)
+		}
+	}
+	if kind == "tv" {
+		seasons = map[int]int{}
+		for _, se := range raw.Seasons {
+			seasons[se.Number] = se.Episodes
+		}
+	}
+	namesCache.Lock()
+	namesCache.m[ref] = namesEntry{alts, seasons, time.Now()}
+	namesCache.Unlock()
+	return alts, seasons
+}
+
+type tmdbAltTitle struct {
+	Country string `json:"iso_3166_1"`
+	Title   string `json:"title"`
+	Type    string `json:"type"`
+}
+
+type namesEntry struct {
+	alts    []string
+	seasons map[int]int
+	at      time.Time
+}
+
+var (
+	namesCache = struct {
+		sync.Mutex
+		m map[string]namesEntry
+	}{m: map[string]namesEntry{}}
+	digits = regexp.MustCompile(`^\d{1,9}$`)
+)
+
+// absoluteEpisode is an episode's number counted from the show's first (specials, season 0,
+// left out), or 0 when the earlier seasons' lengths aren't known.
+func absoluteEpisode(seasons map[int]int, season, episode int) int {
+	if seasons == nil {
+		return 0
+	}
+	n := episode
+	for s := 1; s < season; s++ {
+		c, ok := seasons[s]
+		if !ok {
+			return 0
+		}
+		n += c
+	}
 	return n
 }
 
@@ -305,13 +466,18 @@ func prowlarrQuery(ctx context.Context, base, key string, job searchJob, cats []
 // GET /api/torrents/search?q=&cat=movies|tv|all →
 // {releases, episode?, slow: [indexer], failed: [indexer]}
 func (s *server) handleTorrentSearch(w http.ResponseWriter, r *http.Request) {
-	base := baseURL(s.setting("prowlarrURL"))
-	key := s.setting("prowlarrAPIKey")
-	if base == "" || key == "" {
-		apiError(w, http.StatusConflict, "Prowlarr isn't set up: add its address and API key in Settings.")
+	base, key, err := s.prowlarrConn()
+	if err != nil {
+		apiError(w, http.StatusConflict, err.Error())
 		return
 	}
-	queries, ep := searchPlan(r.URL.Query().Get("q"))
+	// With the title's TMDb id ("tv:209475") the search also goes by its original name, and a
+	// show's episode gets its number counted from the first.
+	alts, seasons := s.mediaNames(r.URL.Query().Get("tmdb"))
+	queries, ep := searchPlan(r.URL.Query().Get("q"), alts...)
+	if ep != nil && ep.Episode > 0 {
+		ep.Absolute = absoluteEpisode(seasons, ep.Season, ep.Episode)
+	}
 	if queries[0] == "" {
 		apiError(w, http.StatusBadRequest, "Nothing to search for.")
 		return

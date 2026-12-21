@@ -189,6 +189,9 @@ func abbreviate(n int64) string {
 }
 
 func (s *server) invidious() (string, error) {
+	if s.stack.invidious != "" {
+		return s.stack.invidious, nil
+	}
 	base := baseURL(s.setting("serverURL"))
 	if base == "" {
 		return "", errors.New("No Invidious server yet: set one in Settings, or connect a TV that has one.")

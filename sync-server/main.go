@@ -50,6 +50,7 @@ type server struct {
 	members *Members
 	token   string
 	dir     string // the data directory
+	stack   stack  // the services this server fronts in the all-in-one install (stack.go)
 }
 
 // authorized is any caller: the owner's token or a family member's (see members.go).
@@ -145,7 +146,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("open store: %v", err)
 	}
-	srv := &server{store: store, devices: OpenDevices(*dir), members: OpenMembers(*dir), token: os.Getenv("FTUBE_SYNC_TOKEN"), dir: *dir}
+	srv := &server{store: store, devices: OpenDevices(*dir), members: OpenMembers(*dir), token: os.Getenv("FTUBE_SYNC_TOKEN"), dir: *dir, stack: loadStack()}
 	if srv.token == "" {
 		log.Print("warning: FTUBE_SYNC_TOKEN is not set; anyone on the network can read and write")
 	}
@@ -187,6 +188,15 @@ func main() {
 	mux.HandleFunc("/api/imdb", srv.requireAuth(srv.handleIMDbRatings))
 	mux.HandleFunc("GET /api/ratings", srv.requireAuth(srv.handleRatings))
 	// Subtitle files are read by <track> elements too; adding one needs the header.
+	mux.HandleFunc("GET /api/admin/status", srv.requireOwner(srv.handleAdminStatus))
+	mux.HandleFunc("/api/admin/torrserver", srv.requireOwner(srv.handleAdminTorrServer))
+	mux.HandleFunc("GET /api/admin/indexers", srv.requireOwner(srv.handleAdminIndexers))
+	mux.HandleFunc("POST /api/admin/indexers", srv.requireOwner(srv.handleAdminAddIndexer))
+	mux.HandleFunc("GET /api/admin/indexers/catalog", srv.requireOwner(srv.handleAdminCatalog))
+	mux.HandleFunc("/api/admin/indexers/", srv.requireOwner(srv.handleAdminIndexer))
+	mux.HandleFunc("POST /api/admin/setup", srv.requireOwner(srv.handleAdminSetup))
+	srv.mountStack(mux)
+
 	mux.HandleFunc("/api/subtitles/search", srv.requireAuth(srv.handleSubtitleSearch))
 	mux.HandleFunc("/api/subtitles", srv.requireAuth(srv.handleSubtitles))
 	mux.HandleFunc("/api/subtitles/", srv.requireMediaAuth(srv.handleSubtitles))
@@ -204,6 +214,9 @@ func main() {
 	})
 	httpServer := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 
+	if srv.stack.enabled() {
+		srv.bootstrap()
+	}
 	go func() {
 		records, seq := store.Stats()
 		log.Printf("ftube-sync on %s, data in %s: %d records, seq %d", *addr, *dir, records, seq)

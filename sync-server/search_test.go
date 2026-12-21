@@ -29,7 +29,7 @@ func TestCleanQuery(t *testing.T) {
 
 func TestSearchPlan(t *testing.T) {
 	q, ep := searchPlan("Grey's Anatomy S05E01")
-	if strings.Join(q, "|") != "Grey s Anatomy S05E01|Grey s Anatomy S05|Grey s Anatomy" || ep == nil || *ep != (episodeRef{5, 1}) {
+	if strings.Join(q, "|") != "Grey s Anatomy S05E01|Grey s Anatomy S05|Grey s Anatomy" || ep == nil || *ep != (episodeRef{Season: 5, Episode: 1}) {
 		t.Errorf("episode plan = %q %+v", q, ep)
 	}
 	q, ep = searchPlan("The Expanse S02")
@@ -40,10 +40,24 @@ func TestSearchPlan(t *testing.T) {
 	if strings.Join(q, "|") != "Dune Part Two" || ep != nil {
 		t.Errorf("film plan = %q %+v", q, ep)
 	}
+	// Other names go right after the query as asked, folded and without their subtitle.
+	q, _ = searchPlan("The Hammer and The Rose A Behzat C. Story S01E05", "Çekiç ve Gül: Bir Behzat Ç. Hikayesi", "The Hammer & The Rose: A Behzat Ç. Story")
+	if strings.Join(q, "|") != "The Hammer and The Rose A Behzat C. Story S01E05|Cekic ve Gul Bir Behzat C. Hikayesi|Cekic ve Gul|The Hammer and The Rose A Behzat C. Story S01|The Hammer and The Rose A Behzat C. Story" {
+		t.Errorf("plan with other names = %q", q)
+	}
+	q, _ = searchPlan("Amelie 2001", "Le Fabuleux Destin d'Amélie Poulain")
+	if strings.Join(q, "|") != "Amelie 2001|Le Fabuleux Destin d Amelie Poulain 2001" {
+		t.Errorf("film plan with original title = %q", q)
+	}
+	q, _ = searchPlan("Breaking Bad S01E01", "Breaking Bad")
+	if strings.Join(q, "|") != "Breaking Bad S01E01|Breaking Bad S01|Breaking Bad" {
+		t.Errorf("same-name plan = %q", q)
+	}
 }
 
 func TestMatchEpisode(t *testing.T) {
-	e := func(s, n int) episodeRef { return episodeRef{s, n} }
+	e := func(s, n int) episodeRef { return episodeRef{Season: s, Episode: n} }
+	a := func(s, n, abs int) episodeRef { return episodeRef{Season: s, Episode: n, Absolute: abs} }
 	cases := []struct {
 		title    string
 		ep       episodeRef
@@ -72,6 +86,21 @@ func TestMatchEpisode(t *testing.T) {
 		// Season searches keep packs only.
 		{"The.Expanse.S02.1080p", e(2, 0), true, true},
 		{"The.Expanse.S02E01.1080p", e(2, 0), false, false},
+		// Turkish releases: "B" for Bölüm, sezon/bölüm words, and episodes counted from the first.
+		{"Cekic ve Gul Bir Behzat C Hikayesi S01E08 1080P BluTV WEB DL", e(1, 8), true, false},
+		{"Cekic ve Gül Bir Behzat C Hikayesi S01B05 1080p BluTV WEB DL", e(1, 5), true, false},
+		{"Cekic ve Gül Bir Behzat C Hikayesi S01B05 1080p", e(1, 6), false, false},
+		{"Behzat C 4 Sezon 3 Bolüm [WEBRip] (1080p)", e(4, 3), true, false},
+		{"Behzat C 4. Sezon 3. Bölüm", e(4, 4), false, false},
+		{"Behzat Ç Sezon 2 Bölüm 7 720p", e(2, 7), true, false},
+		{"Cekic ve Gül  Bir Behzat C Hikayesi S02 BoxSet 1080p BLUTV", e(2, 3), true, true},
+		{"Kurulus Osman 5. Sezon 1080p", e(5, 2), true, true},
+		{"Kurulus Osman 5. Sezon 1080p", e(4, 2), false, false},
+		{"Yali.Capkini.Bolum.80.720p.AVC.STAR.TV.WEB-DL.AAC", a(3, 1, 80), true, false},
+		{"yali-capkini-53.-bolum", a(2, 17, 53), true, false},
+		{"yali-capkini-53.-bolum", a(2, 18, 54), false, false},
+		{"Dizi 7. Bölüm 1080p", e(1, 7), true, false},
+		{"Dizi 7. Bölüm 1080p", e(2, 7), false, false},
 	}
 	for _, c := range cases {
 		ok, pack := matchEpisode(c.title, c.ep)
@@ -89,14 +118,23 @@ func TestPrimaryFile(t *testing.T) {
 		{ID: 4, Path: "Show.S01/Sample/show.s01e02.sample.mkv", Length: 50},
 		{ID: 5, Path: "Show.S01/readme.txt", Length: 5000},
 	}
-	if got := primaryFile(files, 1, 2); got != 2 {
+	if got := primaryFile(files, episodeRef{Season: 1, Episode: 2}); got != 2 {
 		t.Errorf("episode 2 → file %d, want 2", got)
 	}
-	if got := primaryFile(files, 0, 0); got != 3 {
+	if got := primaryFile(files, episodeRef{}); got != 3 {
 		t.Errorf("no hint → file %d, want the biggest (3)", got)
 	}
-	if got := primaryFile(files, 1, 9); got != 3 {
+	if got := primaryFile(files, episodeRef{Season: 1, Episode: 9}); got != 3 {
 		t.Errorf("missing episode → file %d, want the biggest (3)", got)
+	}
+	// A Turkish season pack names its files by the episode counted from the show's first.
+	pack := []tsFile{
+		{ID: 0, Path: "Kurulus Osman 5. Sezon/Kurulus.Osman.131.Bolum.1080p.mkv", Length: 900},
+		{ID: 1, Path: "Kurulus Osman 5. Sezon/Kurulus.Osman.132.Bolum.1080p.mkv", Length: 800},
+		{ID: 2, Path: "Kurulus Osman 5. Sezon/Kurulus.Osman.133.Bolum.1080p.mkv", Length: 1000},
+	}
+	if got := primaryFile(pack, episodeRef{Season: 5, Episode: 2, Absolute: 132}); got != 1 {
+		t.Errorf("Bölüm 132 → file %d, want 1", got)
 	}
 }
 
@@ -230,7 +268,7 @@ func TestTorrentSearchFanOut(t *testing.T) {
 	if strings.Join(got.Slow, ",") != "Slow" || strings.Join(got.Failed, ",") != "Broken" {
 		t.Errorf("slow %q failed %q", got.Slow, got.Failed)
 	}
-	if got.Episode == nil || *got.Episode != (episodeRef{1, 1}) {
+	if got.Episode == nil || *got.Episode != (episodeRef{Season: 1, Episode: 1}) {
 		t.Errorf("episode = %+v", got.Episode)
 	}
 }

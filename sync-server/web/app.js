@@ -633,7 +633,10 @@ function releaseRow(r, episode, media) {
 
 function releasesView(query, cat, media) {
   const key = `rel:${cat}:${query}`;
-  const e = useAsync(key, () => api(`/api/torrents/search?${new URLSearchParams({ q: query, cat })}`));
+  // The TMDb id lets the server also search by the original title ("Çekiç ve Gül" for "The
+  // Hammer and the Rose") and count a Turkish show's episodes from the first ("Bölüm 80").
+  const params = { q: query, cat, ...(media?.id ? { tmdb: `${media.type}:${media.id}` } : {}) };
+  const e = useAsync(key, () => api(`/api/torrents/search?${new URLSearchParams(params)}`));
   return asyncView(e, (d) => d.releases.length === 0
     ? '<div class="state">No streamable releases found.</div>'
     : `<div class="releases">${d.releases.slice(0, 60).map((r) => releaseRow(r, d.episode, media)).join('')}</div>`, 'Asking every indexer… this can take a little while')
@@ -1238,6 +1241,185 @@ function pageTVs() {
     <p class="sub">What TorrServer is fetching now, for every TV and browser. It drops a torrent, and what it had of it, about 30 seconds after the last player lets go.</p>`;
 }
 
+// The all-in-one install: the services this server runs, the torrent sites Prowlarr searches
+// and TorrServer's cache, all set from here (their own pages can't be reached).
+
+/** The settings an all-in-one server sets itself: its own address for each service. */
+const MANAGED = new Set(['serverURL', 'torrServerURL', 'prowlarrURL', 'prowlarrAPIKey']);
+const adminStatus = () => useAsync('admin:status', () => api('/api/admin/status').catch(() => ({ stack: false, services: [] })));
+const ixState = { busy: new Set(), tests: new Map(), q: '' };
+const fmtMs = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`);
+
+function serverSections() {
+  const st = adminStatus();
+  if (st.status !== 'ok' || !st.data.stack) return '';
+  return servicesHTML(st.data) + indexersHTML() + torrHTML();
+}
+
+function servicesHTML(d) {
+  return `<section class="block"><div class="row-head"><h2>Services</h2><button class="btn sm" data-act="adminRefresh">${icon('sync')} Check again</button></div>
+    <div class="svc-list">${d.services.map((x) => `<div class="svc ${x.ok ? 'up' : 'down'}"><span class="dot"></span>
+      <span class="grow"><b>${esc(x.name)}</b>${x.version ? ` <small>${esc(x.version)}</small>` : ''}
+        ${x.ok ? '' : `<small class="bad">${esc(x.detail || 'Not answering')}</small>`}
+        ${(x.notes || []).map((n) => `<small>${esc(n)}</small>`).join('')}</span></div>`).join('')}</div>
+    <p class="sub">Run by this server, which the TVs reach them through: ${esc(d.public)}. Their own web pages are switched off; they're set up here.</p></section>`;
+}
+
+function indexersHTML() {
+  const e = useAsync('admin:indexers', () => api('/api/admin/indexers'));
+  return `<section class="block"><div class="row-head"><h2>Torrent sites</h2><button class="btn sm" data-act="ixAddOpen">${icon('plus')} Add a site</button></div>
+    ${asyncView(e, (d) => (d.indexers.length ? `<div class="ix-list">${[...d.indexers].sort((a, b) => (b.enable - a.enable) || a.name.localeCompare(b.name)).map(ixRow).join('')}</div>`
+      : '<div class="state">No sites yet: add some to find films and episodes.</div>'), 'Asking Prowlarr…')}
+    <p class="sub">Every film and episode is looked for on the sites switched on. Sites behind Cloudflare go through FlareSolverr, which takes longer.</p></section>`;
+}
+
+function ixRow(x) {
+  const st = x.stats;
+  const busy = ixState.busy.has(x.id);
+  const facts = [x.language, st?.queries ? `${st.queries} searches${st.failed ? `, ${st.failed} failed` : ''}` : '', st?.avgMs ? `${fmtMs(st.avgMs)} a search` : '']
+    .filter(Boolean).map(esc).join(' · ');
+  return `<div class="ix ${x.enable ? '' : 'off'}">
+    <label class="switch"><input type="checkbox" data-change="ixEnable" data-id="${x.id}" ${x.enable ? 'checked' : ''} ${busy ? 'disabled' : ''}><span></span></label>
+    <span class="grow"><span><b>${esc(x.name)}</b>${x.flaresolverr ? ' <span class="tag">Cloudflare</span>' : ''}${x.privacy && x.privacy !== 'public' ? ' <span class="tag">Account</span>' : ''}</span>
+      ${facts ? `<small>${facts}</small>` : ''}
+      ${x.enable && x.failing ? `<small class="bad">${esc(x.failing)}</small>` : ''}</span>
+    ${busy ? '<span class="spinner"></span>' : `<button class="icon-btn" data-act="ixOpen" data-id="${x.id}" title="Settings">${icon('sliders')}</button>`}</div>`;
+}
+
+const ixFind = (id) => (cache.get('admin:indexers')?.data?.indexers || []).find((x) => x.id === id);
+
+function ixFieldsHTML(fields) {
+  return (fields || []).map((f) => (f.type === 'checkbox'
+    ? `<label class="switch"><input type="checkbox" name="f:${esc(f.name)}" ${f.value ? 'checked' : ''}><span></span>${esc(f.label || f.name)}</label>`
+    : `<label>${esc(f.label || f.name)}<input name="f:${esc(f.name)}" type="${f.secret ? 'password' : 'text'}" autocomplete="off"
+        value="${f.secret ? '' : esc(f.value ?? '')}" placeholder="${f.secret && f.set ? 'Saved; type to change' : ''}"></label>`)
+    + (f.help ? `<small class="sub">${esc(f.help)}</small>` : '')).join('');
+}
+
+function ixFieldValues(f, fields) {
+  const out = {};
+  for (const x of fields || []) {
+    const el = f.elements[`f:${x.name}`];
+    if (!el) continue;
+    if (x.type === 'checkbox') { if (el.checked !== !!x.value) out[x.name] = el.checked; }
+    else if (x.secret) { if (el.value) out[x.name] = el.value; }
+    else if (el.value.trim() !== String(x.value ?? '')) out[x.name] = el.value.trim();
+  }
+  return out;
+}
+
+function ixTestHTML(id) {
+  const t = ixState.tests.get(id);
+  if (!t) return '';
+  return t.running ? '<div class="note"><span class="spinner"></span> Asking the site…</div>'
+    : `<div class="note ${t.ok ? 'ok' : 'bad'}">${t.ok ? 'It answered.' : esc(t.error || 'No answer.')}</div>`;
+}
+
+function openIxSheet(id) {
+  const x = ixFind(id);
+  if (!x) return;
+  const fs = cache.get('admin:indexers')?.data?.flaresolverr;
+  const el = $('#sheet');
+  el.className = 'open';
+  el.innerHTML = `<div class="scrim" data-act="closeSheet"></div><div class="panel">
+    <div class="panel-head"><div><div class="eyebrow">Torrent site</div><div class="panel-title">${esc(x.name)}</div></div>
+      <button class="icon-btn" data-act="closeSheet" aria-label="Close">${icon('x')}</button></div>
+    ${x.description ? `<p class="sub">${esc(x.description)}</p>` : ''}
+    <form class="editor" data-form="ixSave" data-id="${x.id}">
+      ${fs ? `<label class="switch"><input type="checkbox" name="flaresolverr" ${x.flaresolverr ? 'checked' : ''}><span></span>Through FlareSolverr (for sites behind Cloudflare)</label>` : ''}
+      ${ixFieldsHTML(x.fields)}
+      <div class="btns"><button class="btn primary" type="submit">Save</button>
+        <button class="btn" type="button" data-act="ixTest" data-id="${x.id}">Test</button>
+        <button class="btn danger" type="button" data-act="ixDelete" data-id="${x.id}">Remove</button></div>
+      <div id="ix-test">${ixTestHTML(x.id)}</div>
+    </form></div>`;
+}
+
+function catalogHTML(e = cache.get('admin:catalog')) {
+  if (!e || e.status === 'loading') return '<div class="state"><span class="spinner"></span>Loading Prowlarr\'s list…</div>';
+  if (e.status === 'error') return `<div class="state error">${esc(e.error)}</div>`;
+  const have = new Set((cache.get('admin:indexers')?.data?.indexers || []).map((x) => x.definitionName.toLowerCase()));
+  const words = ixState.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = e.data.sites.filter((x) => !have.has(x.definitionName.toLowerCase())
+    && words.every((w) => `${x.name} ${x.description || ''} ${x.language || ''}`.toLowerCase().includes(w)));
+  if (!list.length) return '<div class="state">No site by that name.</div>';
+  return list.slice(0, 80).map((x) => `<button class="ix-site" data-act="ixPick" data-def="${esc(x.definitionName)}">
+      <span class="grow"><span><b>${esc(x.name)}</b> ${x.login ? '<span class="tag">Account</span>' : ''}</span>
+        <small>${esc([x.language, x.description].filter(Boolean).join(' · '))}</small></span>${icon('plus')}</button>`).join('')
+    + (list.length > 80 ? `<div class="note">${list.length - 80} more: narrow the search.</div>` : '');
+}
+
+function openCatalog() {
+  if (!cache.get('admin:catalog')) {
+    const e = { status: 'loading' };
+    cache.set('admin:catalog', e);
+    api('/api/admin/indexers/catalog').then((data) => Object.assign(e, { status: 'ok', data }))
+      .catch((err) => { Object.assign(e, { status: 'error', error: err.message }); cache.delete('admin:catalog'); })
+      .finally(() => { const box = $('#ix-cat'); if (box) box.innerHTML = catalogHTML(e); });
+  }
+  const el = $('#sheet');
+  el.className = 'open';
+  el.innerHTML = `<div class="scrim" data-act="closeSheet"></div><div class="panel">
+    <div class="panel-head"><div><div class="eyebrow">Prowlarr</div><div class="panel-title">Add a torrent site</div></div>
+      <button class="icon-btn" data-act="closeSheet" aria-label="Close">${icon('x')}</button></div>
+    <div class="searchbar">${icon('search')}<input id="ix-q" placeholder="Name or language, e.g. Turkish" value="${esc(ixState.q)}" autocomplete="off"></div>
+    <div id="ix-cat" class="ix-cat">${catalogHTML()}</div></div>`;
+}
+
+function openNewIxSheet(site) {
+  const el = $('#sheet');
+  el.className = 'open';
+  el.innerHTML = `<div class="scrim" data-act="closeSheet"></div><div class="panel">
+    <div class="panel-head"><div><div class="eyebrow">Add a torrent site</div><div class="panel-title">${esc(site.name)}</div></div>
+      <button class="icon-btn" data-act="closeSheet" aria-label="Close">${icon('x')}</button></div>
+    <p class="sub">It needs an account there. ${esc(site.description || '')}</p>
+    <form class="editor" data-form="ixNew" data-def="${esc(site.definitionName)}">
+      ${ixFieldsHTML(site.fields)}
+      <div class="btns"><button class="btn primary" type="submit">Add</button><button class="btn" type="button" data-act="ixAddOpen">Back</button></div>
+    </form></div>`;
+}
+
+async function addIndexer(site, fields) {
+  actions.closeSheet();
+  toast(`Adding ${site.name}… (sites behind Cloudflare take a minute)`);
+  try {
+    await api('/api/admin/indexers', { method: 'POST', body: { definitionName: site.definitionName, ...(fields ? { fields } : {}) } });
+    toast(`${site.name} added`);
+  } catch (e) { toast(`${site.name}: ${e.message}`, true); }
+  cache.delete('admin:indexers');
+  scheduleRender();
+}
+
+document.addEventListener('input', (ev) => {
+  if (ev.target.id !== 'ix-q') return;
+  ixState.q = ev.target.value;
+  $('#ix-cat').innerHTML = catalogHTML();
+});
+
+const TORR_FIELDS = [
+  ['CacheSize', 'Cache for each torrent (MB)', 'mb'],
+  ['PreloadCache', 'Fetched before playing starts (% of the cache)', 'num'],
+  ['ReaderReadAHead', 'Read ahead of the player (% of the cache)', 'num'],
+  ['ConnectionsLimit', 'Peers at once for each torrent', 'num'],
+  ['DownloadRateLimit', 'Download limit (KB/s, 0 for none)', 'num'],
+  ['UploadRateLimit', 'Upload limit (KB/s, 0 for none)', 'num'],
+  ['RemoveCacheOnDrop', 'Delete what was fetched once a torrent is dropped', 'bool'],
+  ['DisableUpload', 'Don\'t share with other peers', 'bool'],
+];
+
+function torrHTML() {
+  const e = useAsync('admin:torr', () => api('/api/admin/torrserver'));
+  return `<section class="block"><h2>Torrent cache</h2>${asyncView(e, (d) => `<form class="editor flat" data-form="torr">
+    ${TORR_FIELDS.map(([k, label, t]) => {
+      const v = d.settings[k];
+      if (v === undefined) return '';
+      return t === 'bool' ? `<label class="switch"><input type="checkbox" name="${k}" ${v ? 'checked' : ''}><span></span>${esc(label)}</label>`
+        : `<label>${esc(label)}<input name="${k}" type="number" min="0" inputmode="numeric" value="${t === 'mb' ? Math.round(v / 1048576) : v}"></label>`;
+    }).join('')}
+    <div class="btns"><button class="btn primary" type="submit">Save</button></div></form>`, 'Asking TorrServer…')}
+    <p class="sub">What TorrServer keeps of a torrent while it plays, on this server's disk.</p></section>`;
+}
+
 const SETTINGS = [
   ['Servers', [['serverURL', 'Invidious', 'http://192.168.1.118:3000'], ['torrServerURL', 'TorrServer', '192.168.1.105:8090'], ['prowlarrURL', 'Prowlarr', '192.168.1.105:9696']]],
   ['Keys', [['prowlarrAPIKey', 'Prowlarr API key', '', true], ['tmdbAPIKey', 'TMDb API key', '', true], ['mdbListAPIKey', 'MDBList API key (Rotten Tomatoes)', '', true], ['openSubtitlesAPIKey', 'OpenSubtitles API key', '', true],
@@ -1252,16 +1434,20 @@ function pageSettings() {
       <button class="btn" data-act="signOut">Sign out</button></section>`;
   }
   const langs = get('setting', 'subtitleLanguages');
+  const st = adminStatus();
+  const stack = st.status === 'ok' && st.data.stack;
+  const groups = SETTINGS.map(([title, fields]) => [title, fields.filter(([name]) => !(stack && MANAGED.has(name)))]).filter(([, fields]) => fields.length);
   return `<h1>Settings</h1>
     <form class="editor flat" data-form="settings">
-      ${SETTINGS.map(([title, fields]) => `<h2>${title}</h2>${fields.map(([name, label, ph, secret]) => `
+      ${groups.map(([title, fields]) => `<h2>${title}</h2>${fields.map(([name, label, ph, secret]) => `
         <label>${label}<span class="field">${secret ? `<input type="password" name="${name}" value="${esc(setting(name))}" autocomplete="off"><button type="button" class="icon-btn" data-act="reveal" title="Show">👁</button>`
           : `<input name="${name}" value="${esc(setting(name))}" placeholder="${esc(ph)}" autocomplete="off">`}</span></label>`).join('')}`).join('')}
       <h2>Subtitles</h2>
       <label>Languages, most wanted first<input name="subtitleLanguages" value="${esc((Array.isArray(langs) ? langs : ['tr', 'en']).join(', '))}" placeholder="tr, en"></label>
       <div class="btns"><button class="btn primary" type="submit">Save</button></div>
-      <p class="sub">Shared by every TV. Picture, codec and other per-TV choices are set on each TV.</p>
+      <p class="sub">Shared by every TV. Picture, codec and other per-TV choices are set on each TV.${stack ? ' The addresses of Invidious, TorrServer and Prowlarr are set by this server.' : ''}</p>
     </form>
+    ${serverSections()}
     <section class="block"><h2>This browser</h2><button class="btn" data-act="signOut">Sign out</button></section>`;
 }
 
@@ -1518,6 +1704,35 @@ const actions = {
     del('profile', p.id);
     api(`/api/members?profile=${enc(p.id)}`, { method: 'DELETE' }).then(() => { cache.delete('members'); render(); }).catch(() => {});
   },
+  adminRefresh: () => { for (const k of ['admin:status', 'admin:indexers', 'admin:torr']) cache.delete(k); render(); },
+  ixOpen: (el) => openIxSheet(Number(el.dataset.id)),
+  ixAddOpen: () => openCatalog(),
+  ixPick: (el) => {
+    const site = cache.get('admin:catalog')?.data?.sites.find((x) => x.definitionName === el.dataset.def);
+    if (!site) return;
+    if (site.login) openNewIxSheet(site);
+    else addIndexer(site);
+  },
+  ixTest: async (el) => {
+    const id = Number(el.dataset.id);
+    const show = () => { const box = $('#ix-test'); if (box) box.innerHTML = ixTestHTML(id); };
+    ixState.tests.set(id, { running: true });
+    show();
+    try {
+      const r = await api(`/api/admin/indexers/${id}/test`, { method: 'POST' });
+      ixState.tests.set(id, r);
+    } catch (e) { ixState.tests.set(id, { ok: false, error: e.message }); }
+    show();
+  },
+  ixDelete: async (el) => {
+    const id = Number(el.dataset.id);
+    const x = ixFind(id);
+    if (!x || !confirm(`Remove ${x.name}? It's no longer searched.`)) return;
+    actions.closeSheet();
+    await api(`/api/admin/indexers/${id}`, { method: 'DELETE' });
+    cache.delete('admin:indexers');
+    render();
+  },
   reveal: (el) => { const i = el.previousElementSibling; i.type = i.type === 'password' ? 'text' : 'password'; },
   forgetTV: async (el) => {
     await api(`/api/devices/${enc(el.dataset.dev)}`, { method: 'DELETE' }).catch((e) => toast(e.message, true));
@@ -1644,10 +1859,49 @@ const forms = {
     actions.closeSheet();
     put('profile', id, value);
   },
+  async ixSave(f) {
+    const id = Number(f.dataset.id);
+    const x = ixFind(id);
+    if (!x) return;
+    const body = { fields: ixFieldValues(f, x.fields) };
+    if (f.flaresolverr && f.flaresolverr.checked !== x.flaresolverr) body.flaresolverr = f.flaresolverr.checked;
+    if (!Object.keys(body.fields).length && body.flaresolverr === undefined) return toast('Nothing changed.');
+    actions.closeSheet();
+    ixState.busy.add(id);
+    scheduleRender();
+    try {
+      await api(`/api/admin/indexers/${id}`, { method: 'PUT', body });
+      toast(`${x.name} saved`);
+    } catch (e) { toast(`${x.name}: ${e.message}`, true); }
+    ixState.busy.delete(id);
+    cache.delete('admin:indexers');
+    scheduleRender();
+  },
+  ixNew(f) {
+    const site = cache.get('admin:catalog')?.data?.sites.find((x) => x.definitionName === f.dataset.def);
+    if (site) addIndexer(site, ixFieldValues(f, site.fields));
+  },
+  async torr(f) {
+    const cur = cache.get('admin:torr')?.data?.settings || {};
+    const body = {};
+    for (const [k, , t] of TORR_FIELDS) {
+      const el = f.elements[k];
+      if (!el) continue;
+      const v = t === 'bool' ? el.checked : t === 'mb' ? Math.round(Number(el.value) * 1048576) : Number(el.value);
+      if (t !== 'bool' && !Number.isFinite(v)) return toast(`${k}: not a number.`, true);
+      if (t === 'mb' ? Math.round(v / 1048576) !== Math.round(cur[k] / 1048576) : v !== cur[k]) body[k] = v;
+    }
+    if (!Object.keys(body).length) return toast('Nothing changed.');
+    const res = await api('/api/admin/torrserver', { method: 'PUT', body });
+    cache.set('admin:torr', { status: 'ok', data: res });
+    toast('Torrent cache saved');
+    scheduleRender();
+  },
   settings(f) {
     const changes = [];
     for (const [, fields] of SETTINGS) {
       for (const [name] of fields) {
+        if (!f[name]) continue; // set by the server itself
         const v = f[name].value.trim();
         if (v !== setting(name)) changes.push(['setting', name, v]);
       }
@@ -1673,6 +1927,18 @@ const changes = {
       return setBrowse({ [el.name]: /^\d{4}$/.test(y) ? y : '' });
     }
     setBrowse({ [el.name]: el.value });
+  },
+  ixEnable: async (el) => {
+    const id = Number(el.dataset.id);
+    const x = ixFind(id);
+    ixState.busy.add(id);
+    scheduleRender();
+    try {
+      await api(`/api/admin/indexers/${id}`, { method: 'PUT', body: { enable: el.checked } });
+    } catch (e) { toast(`${x?.name || 'Site'}: ${e.message}`, true); }
+    ixState.busy.delete(id);
+    cache.delete('admin:indexers');
+    scheduleRender();
   },
   limit: (el) => put('screenLimit', el.dataset.id, { minutes: Number(el.value) }),
   kidsSearch: (el) => put('family', 'childSearchEnabled', { value: el.checked }),

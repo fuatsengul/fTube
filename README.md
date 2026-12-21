@@ -171,17 +171,22 @@ the home screen for an ad‑free launcher. Both have `--undo`.
 
 ## What you need
 
-- An **[Invidious](https://docs.invidious.io/installation/) instance**. A public one works, but a
-  self‑hosted one is far more reliable.
-- Optional: **[ftube-sync](sync-server/README.md)** (Docker, up to 256 MB of RAM) for more than one
-  TV or for the web app. Add **Prowlarr + TorrServer** for torrents, and API keys from
-  **TMDb**, **OpenSubtitles** and **MDBList** for posters, subtitles and ratings.
+- **[ftube-sync](sync-server/README.md)**, the server: one install with Docker that also runs
+  Invidious, TorrServer, Prowlarr and FlareSolverr behind it, set up from its web page. It's
+  needed for more than one TV, for the web app and for torrents. About 1.2 GB of RAM.
+- Or, for YouTube on one TV, just an **[Invidious](https://docs.invidious.io/installation/)
+  instance**. A public one works, but a self‑hosted one is far more reliable.
+- API keys from **TMDb**, **OpenSubtitles** and **MDBList** for posters, subtitles and ratings.
 
 ```mermaid
 flowchart LR
-  ATV[Apple TV app] & GTV[Google TV app] & WEB[Browsers and phones] <--> SYNC[ftube-sync :3100]
-  ATV & GTV & SYNC --> INV[Invidious]
-  ATV & GTV & SYNC --> PROW[Prowlarr] & TS[TorrServer]
+  ATV[Apple TV app] & GTV[Google TV app] & WEB[Browsers and phones] <--> SYNC
+  subgraph SYNC[ftube-sync :3100]
+    direction TB
+    INV[Invidious + companion]
+    PROW[Prowlarr + FlareSolverr]
+    TS[TorrServer]
+  end
   ATV & GTV & SYNC --> API[TMDb · OpenSubtitles · MDBList]
   SYNC --> IMDB[IMDb datasets]
 ```
@@ -201,11 +206,14 @@ TCL 55A300W (Android 14, no Google sign‑in, sideloaded).
 
 ## Sync server and web app
 
-See **[sync-server/README.md](sync-server/README.md)**. It's one static Go binary.
+See **[sync-server/README.md](sync-server/README.md)**. On the server, with Docker:
 
 ```sh
-sync-server/deploy.sh root@your-server    # builds, copies, docker compose up -d on port 3100
+git clone https://github.com/fuatsengul/fTube.git
+fTube/sync-server/stack/install.sh        # the server, Invidious, TorrServer, Prowlarr, FlareSolverr
 ```
+
+Or from a checkout elsewhere: `sync-server/deploy.sh root@your-server`.
 
 ## Apple TV app
 

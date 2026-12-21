@@ -1,0 +1,157 @@
+# fTube's all-in-one server: the ftube server and everything it fronts. install.sh sets it up;
+# see README.md. Only the ftube server is reachable from the network (plus TorrServer's
+# BitTorrent port). Invidious, TorrServer and Prowlarr have no published ports and their web
+# pages can't be reached: the ftube server passes on just the API calls the TVs make, and
+# runs indexers and the torrent cache from its own Settings page.
+#
+# Everything secret comes from .env, which install.sh writes once and never prints.
+name: ${FTUBE_PROJECT:-ftube}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 5m
+    max-file: "3"
+
+services:
+  ftube:
+    build: ${FTUBE_SRC:?run install.sh}
+    image: ftube-server:latest
+    restart: unless-stopped
+    user: "${FTUBE_UID:-65534}:${FTUBE_GID:-65534}"
+    ports:
+      - "${FTUBE_PORT:-3100}:3100"
+    environment:
+      FTUBE_SYNC_TOKEN: ${FTUBE_SYNC_TOKEN:?run install.sh}
+      FTUBE_PUBLIC_URL: ${FTUBE_PUBLIC_URL:?run install.sh}
+      FTUBE_INVIDIOUS_URL: http://invidious:3000
+      FTUBE_COMPANION_URL: http://companion:8282
+      FTUBE_TORRSERVER_URL: http://torrserver:8090
+      FTUBE_TORRSERVER_CACHE_PATH: /cache
+      FTUBE_TORRSERVER_PEER_PORT: ${FTUBE_PEER_PORT:-6881}
+      FTUBE_PROWLARR_URL: http://prowlarr:9696/prowlarr
+      FTUBE_PROWLARR_KEY: ${PROWLARR_API_KEY:?run install.sh}
+      FTUBE_FLARESOLVERR_URL: http://flaresolverr:8191
+    volumes:
+      - ./data:/data
+    # The server itself needs little; each ffmpeg repackaging an MKV for a browser ~25–40 MB.
+    mem_limit: 256m
+    depends_on: [invidious, torrserver, prowlarr]
+    logging: *logging
+
+  invidious:
+    # Built by install.sh from source with stack/invidious/ftube.patch: INVIDIOUS_HL is the
+    # language asked of YouTube. Anything but en gives titles as their authors wrote them
+    # instead of YouTube's English machine translations; tr also reads Turkish dates and counts.
+    image: ${INVIDIOUS_IMAGE:-ftube-invidious:local}
+    build:
+      context: ./build/invidious
+      dockerfile: docker/Dockerfile
+    restart: unless-stopped
+    environment:
+      INVIDIOUS_HL: ${INVIDIOUS_HL:-en}
+      INVIDIOUS_CONFIG: |
+        db:
+          dbname: invidious
+          user: kemal
+          password: ${POSTGRES_PASSWORD:?run install.sh}
+          host: invidious-db
+          port: 5432
+        check_tables: true
+        invidious_companion:
+          - private_url: "http://companion:8282/companion"
+        invidious_companion_key: "${INVIDIOUS_COMPANION_KEY:?run install.sh}"
+        hmac_key: "${INVIDIOUS_HMAC_KEY:?run install.sh}"
+        registration_enabled: false
+        login_enabled: false
+        captcha_enabled: false
+        statistics_enabled: true
+        default_user_preferences:
+          region: ${INVIDIOUS_REGION:-US}
+    healthcheck:
+      test: wget -nv --tries=1 --spider http://127.0.0.1:3000/api/v1/stats || exit 1
+      interval: 30s
+      timeout: 5s
+      retries: 2
+    depends_on:
+      invidious-db:
+        condition: service_healthy
+    mem_limit: 1g
+    logging: *logging
+
+  companion:
+    # Upstream's image can't play most videos as of December 2026; install.sh builds it from
+    # source with stack/companion/ftube.patch (iv-org/invidious-companion PR 417 and friends).
+    image: ${COMPANION_IMAGE:-ftube-companion:local}
+    build: ./build/companion
+    restart: unless-stopped
+    environment:
+      SERVER_SECRET_KEY: ${INVIDIOUS_COMPANION_KEY:?run install.sh}
+    cap_drop: [ALL]
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - companion-cache:/var/tmp/youtubei.js:rw
+    mem_limit: 1g
+    logging: *logging
+
+  invidious-db:
+    image: docker.io/library/postgres:14
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: invidious
+      POSTGRES_USER: kemal
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run install.sh}
+    volumes:
+      - invidious-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    mem_limit: 512m
+    logging: *logging
+
+  torrserver:
+    image: ${TORRSERVER_IMAGE:-ghcr.io/yourok/torrserver:latest}
+    restart: unless-stopped
+    environment:
+      TS_PORT: "8090"
+      TS_DONTKILL: "1"
+      TS_CONF_PATH: /opt/ts/config
+      TS_TORR_DIR: /opt/ts/torrents
+      TS_LOG_PATH: /opt/ts/log
+    volumes:
+      - ./torrserver:/opt/ts
+      - ./torrserver-cache:/cache
+    # BitTorrent peers reach it here; its HTTP side stays inside.
+    ports:
+      - "${FTUBE_PEER_PORT:-6881}:${FTUBE_PEER_PORT:-6881}/tcp"
+      - "${FTUBE_PEER_PORT:-6881}:${FTUBE_PEER_PORT:-6881}/udp"
+    mem_limit: 1g
+    logging: *logging
+
+  prowlarr:
+    image: ${PROWLARR_IMAGE:-lscr.io/linuxserver/prowlarr:latest}
+    restart: unless-stopped
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: ${TZ:-Etc/UTC}
+    volumes:
+      - ./prowlarr:/config
+    mem_limit: 512m
+    logging: *logging
+
+  flaresolverr:
+    image: ${FLARESOLVERR_IMAGE:-ghcr.io/flaresolverr/flaresolverr:latest}
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: info
+      TZ: ${TZ:-Etc/UTC}
+    mem_limit: 1g
+    logging: *logging
+
+volumes:
+  invidious-db:
+  companion-cache:

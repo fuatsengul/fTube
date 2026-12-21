@@ -193,7 +193,7 @@ func (s *server) watchedKey(hint *mediaRef, fileName, title string) string {
 }
 
 var (
-	namedEpisode = regexp.MustCompile(`(?i)\bS(\d{1,2}) ?E(\d{1,3})\b|\b(\d{1,2})x(\d{2,3})\b`)
+	namedEpisode = regexp.MustCompile(`(?i)\bS(\d{1,2}) ?[EB](\d{1,3})\b|\b(\d{1,2})x(\d{2,3})\b`)
 	movieName    = regexp.MustCompile(`^(.+?)[ (\[]+((?:19|20)\d\d)(?:[ )\]]|$)`)
 	leadingTag   = regexp.MustCompile(`^(\[[^\]]*\]\s*)+`)
 	trailingYear = regexp.MustCompile(`\s*[(\[]?(?:19|20)\d\d[)\]]?\s*$`)

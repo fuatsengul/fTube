@@ -591,6 +591,9 @@ func (s *server) proxyCaptions(w http.ResponseWriter, r *http.Request, id string
 // region Torrents
 
 func (s *server) torrServer() (string, error) {
+	if s.stack.torrServer != "" {
+		return s.stack.torrServer, nil
+	}
 	base := baseURL(s.setting("torrServerURL"))
 	if base == "" {
 		return "", errors.New("Set TorrServer's address in Settings first.")
@@ -647,6 +650,8 @@ func (s *server) handleTorrentOpen(w http.ResponseWriter, r *http.Request) {
 		// For a season pack found by an episode search: the episode to start on.
 		Season  int `json:"season"`
 		Episode int `json:"episode"`
+		// The episode counted from the show's first, for packs whose files say "Bölüm 131".
+		Absolute int `json:"absolute"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in) != nil || !strings.HasPrefix(in.Magnet, "magnet:") {
 		apiError(w, http.StatusBadRequest, "That isn't a magnet link.")
@@ -661,7 +666,7 @@ func (s *server) handleTorrentOpen(w http.ResponseWriter, r *http.Request) {
 	for time.Now().Before(deadline) && r.Context().Err() == nil {
 		var t tsTorrent
 		if err := torrPost(base, map[string]any{"action": "get", "hash": added.Hash}, &t); err == nil && len(t.FileStats) > 0 {
-			primary := primaryFile(t.FileStats, in.Season, in.Episode)
+			primary := primaryFile(t.FileStats, episodeRef{Season: in.Season, Episode: in.Episode, Absolute: in.Absolute})
 			title := t.Title
 			if title == "" {
 				title = t.Name
@@ -676,7 +681,7 @@ func (s *server) handleTorrentOpen(w http.ResponseWriter, r *http.Request) {
 
 // primaryFile picks what to play: the asked-for episode when there is one (in a season pack),
 // else the biggest video that isn't a sample.
-func primaryFile(files []tsFile, season, episode int) int {
+func primaryFile(files []tsFile, ep episodeRef) int {
 	pick := func(ok func(tsFile) bool) int {
 		id, biggest := -1, int64(0)
 		for _, f := range files {
@@ -686,8 +691,7 @@ func primaryFile(files []tsFile, season, episode int) int {
 		}
 		return id
 	}
-	if season > 0 && episode > 0 {
-		ep := episodeRef{Season: season, Episode: episode}
+	if ep.Season > 0 && ep.Episode > 0 {
 		if id := pick(func(f tsFile) bool {
 			ok, pack := matchEpisode(path.Base(f.Path), ep)
 			return ok && !pack

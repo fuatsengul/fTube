@@ -1,0 +1,141 @@
+diff --git a/src/invidious/helpers/utils.cr b/src/invidious/helpers/utils.cr
+index 8c90683e..2f2c0e68 100644
+--- a/src/invidious/helpers/utils.cr
++++ b/src/invidious/helpers/utils.cr
+@@ -119,12 +119,40 @@ def decode_date(string : String)
+     return Time.utc
+   when "yesterday"
+     return Time.utc - 1.day
++  when "bugün"
++    return Time.utc
++  when "dün"
++    return Time.utc - 1.day
+   end
+ 
+   # String matches format "20 hours ago", "4 months ago", "20s ago", "15min ago"...
+   match = string.match(/(?<count>\d+) ?(?<span>[smhdwy]\w*) ago/)
+ 
+-  raise "Could not parse #{string}" if match.nil?
++  # Unparseable strings fall back to "now" rather than raising. YouTube returns relative
++  # dates in whatever language INVIDIOUS_HL asks for, and this parser only understands
++  # English. Callers in videos/parser.cr and extractors.cr do not rescue, so raising here
++  # becomes a 500 on /api/v1/videos/:id and silently drops videos out of search results.
++  # Turkish relative dates, e.g. "3 gün önce", "1 yıl önce". YouTube returns these when
++  # INVIDIOUS_HL is set to "tr", and the English matcher above cannot read them. Both the
++  # dotted and dotless spellings are accepted so the match does not hinge on the source
++  # encoding of "gün" / "yıl".
++  if match.nil?
++    if tr = string.match(/(?<count>\d+)\s*(?<span>saniye|dakika|saat|gün|gun|hafta|ay|yıl|yil)\s+önce/)
++      count = tr["count"].to_i
++      span = case tr["span"]
++             when "saniye"     then count.seconds
++             when "dakika"     then count.minutes
++             when "saat"       then count.hours
++             when "gün", "gun" then count.days
++             when "hafta"      then count.weeks
++             when "ay"         then count.months
++             else                   count.years
++             end
++      return Time.utc - span
++    end
++  end
++
++  return Time.utc if match.nil?
+ 
+   delta = match["count"].to_i
+ 
+@@ -144,7 +172,7 @@ def decode_date(string : String)
+   when .starts_with? "y" # year(s)
+     delta = delta.years
+   else
+-    raise "Could not parse #{string}"
++    return Time.utc
+   end
+ 
+   return Time.utc - delta
+@@ -175,13 +203,24 @@ def number_with_separator(number)
+ end
+ 
+ def short_text_to_number(short_text : String) : Int64
+-  matches = /(?<number>\d+(\.\d+)?)\s?(?<suffix>[mMkKbB]?)/.match(short_text)
++  # YouTube separates the number from its suffix with a non-breaking space in some
++  # locales, which \s does not match by default.
++  text = short_text.gsub('\u00A0', ' ')
++
++  # Turkish abbreviates thousand as "B" (bin) and million as "Mn" (milyon) — note that "B"
++  # therefore means a *thousand* here, where English "B" means a billion. Longer suffixes
++  # are listed first so the alternation prefers them.
++  matches = /(?<number>\d+(\.\d+)?)\s*(?<suffix>Mn|Mr|[mMkKbB])?/.match(text)
+   number = matches.try &.["number"].to_f || 0.0
+-
+-  case matches.try &.["suffix"].downcase
+-  when "k" then number *= 1_000
+-  when "m" then number *= 1_000_000
+-  when "b" then number *= 1_000_000_000
++  suffix = matches.try &.["suffix"]?.try &.downcase || ""
++  turkish = ENV.fetch("INVIDIOUS_HL", "en").starts_with?("tr")
++
++  case suffix
++  when "k"  then number *= 1_000
++  when "mn" then number *= 1_000_000
++  when "mr" then number *= 1_000_000_000
++  when "m"  then number *= 1_000_000
++  when "b"  then number *= turkish ? 1_000 : 1_000_000_000
+   end
+ 
+   return number.to_i64
+diff --git a/src/invidious/yt_backend/extractors.cr b/src/invidious/yt_backend/extractors.cr
+index aa337bd6..f4ff8c52 100644
+--- a/src/invidious/yt_backend/extractors.cr
++++ b/src/invidious/yt_backend/extractors.cr
+@@ -726,11 +726,13 @@ private module Parsers
+             metadata_parts = row.dig?("metadataParts").try &.as_a
+ 
+             if view_count_text.nil?
+-              view_count_text = metadata_parts.try &.find { |item| item["icon"]?.nil? && item.dig?("text", "content").try &.as_s.includes?("views") }
++              # The parts are told apart by their words, which follow INVIDIOUS_HL: Turkish says
++              # "görüntüleme" for views and "önce" for ago.
++              view_count_text = metadata_parts.try &.find { |item| item["icon"]?.nil? && item.dig?("text", "content").try { |t| t.as_s.includes?("views") || t.as_s.includes?("görüntüleme") } }
+                 .try &.dig("text", "content").as_s
+             end
+             if published.nil?
+-              published = metadata_parts.try &.find { |item| item["icon"]?.nil? && item.dig?("text", "content").try &.as_s.includes?("ago") }
++              published = metadata_parts.try &.find { |item| item["icon"]?.nil? && item.dig?("text", "content").try { |t| t.as_s.includes?("ago") || t.as_s.includes?("önce") } }
+                 .try { |item| decode_date(item.dig("text", "content").as_s) }
+             end
+             if premiere_timestamp.nil?
+diff --git a/src/invidious/yt_backend/youtube_api.cr b/src/invidious/yt_backend/youtube_api.cr
+index 3495e693..29c1f47f 100644
+--- a/src/invidious/yt_backend/youtube_api.cr
++++ b/src/invidious/yt_backend/youtube_api.cr
+@@ -280,6 +280,21 @@ module YoutubeAPI
+   # Default client config, used if nothing is passed
+   DEFAULT_CLIENT_CONFIG = ClientConfig.new
+ 
++  # Language asked of YouTube, as the "hl" field of the InnerTube context.
++  #
++  # Upstream hardcodes "en". That is not neutral: YouTube serves a machine translation of a
++  # video title whenever the channel offers one *for the requested locale*, and falls back to
++  # the author original when it does not. Asking for "en" therefore replaces the original
++  # title of, say, a Turkish video with an English translation on every browse surface
++  # (channel listings, recommendations) while /player keeps returning the original.
++  #
++  # Asking for a locale the channel does not translate into yields the original title, so
++  # setting this to your own language gives author-written titles: your language where the
++  # author wrote one, the original everywhere else.
++  #
++  # See https://github.com/iv-org/invidious/issues/4858
++  YT_HL = ENV.fetch("INVIDIOUS_HL", "en")
++
+   ####################################################################
+   # make_context(client_config)
+   #
+@@ -292,7 +307,7 @@ module YoutubeAPI
+ 
+     client_context = {
+       "client" => {
+-        "hl"            => "en",
++        "hl"            => YT_HL,
+         "gl"            => client_config.region || "US", # Can't be empty!
+         "clientName"    => client_config.name,
+         "clientVersion" => client_config.version,

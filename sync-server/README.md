@@ -33,27 +33,70 @@ critics' scores, the owner can add a personal [MDBList API key](https://docs.mdb
 in **Settings → Keys** or on the TV in **Options → Ratings**. The server sends the title type
 and TMDb ID when fetching scores for a details page. No key means no MDBList requests.
 
-It is one static Go binary with no dependencies. Data is a JSON snapshot plus an append-only
-journal in one directory: a household's worth is a few MB.
+The server is one static Go binary. Its data is a JSON snapshot plus an append-only journal in
+one directory; a household's worth is a few MB.
 
-## Running it
+## Running it: everything in one install
+
+The server can run everything else fTube needs, behind it:
+
+| Service | What for | Reached |
+| --- | --- | --- |
+| [Invidious](https://invidious.io) + its companion and Postgres | YouTube | `/api/v1/…`, `/videoplayback`, `/companion/…` |
+| [TorrServer](https://github.com/YouROK/TorrServer) | torrent streaming | `/ts/…` |
+| [Prowlarr](https://prowlarr.com) | torrent search | `/prowlarr/…` (searches and downloads only) |
+| [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) | sites behind Cloudflare | inside only |
+
+Only port 3100 (and TorrServer's BitTorrent port, 6881) is open to the network. The services'
+own web pages can't be reached: the server passes on just the calls the TVs make, and the
+**Settings** page of the web app runs them: each service's health, the torrent sites (switch
+on and off, log in, route through FlareSolverr, test, remove, add from Prowlarr's list of
+about 500) and TorrServer's cache. The server also points every TV at itself through the
+household settings, so TVs switch over without being touched.
+
+On the machine that will host it (Linux with Docker and git):
 
 ```sh
-sync-server/deploy.sh root@192.168.1.118     # or put the host in sync-server/host.txt
+git clone https://github.com/fuatsengul/fTube.git
+fTube/sync-server/stack/install.sh --language tr     # the language asked of YouTube; default en
 ```
 
-This cross-compiles the binary and copies it to `~/ftube-sync` on the host with the Dockerfile
-and `docker-compose.yml`. It then runs `docker compose up -d` (port 3100, data in
-`~/ftube-sync/data`, 256 MB memory cap, which leaves room for ffmpeg). The first deploy generates a random token into
-`~/ftube-sync/.env` on the server. If `~/.ftube/provision.env` exists on this machine, the
-address and token are added to it, and `android/scripts/provision.sh` passes them to each TV.
-The script never prints the token.
+That writes `~/ftube/.env` with fresh keys (never printed), builds Invidious and its companion
+from source with fTube's patches (`stack/invidious/`: titles as their authors wrote them and
+non-English dates; `stack/companion/`: playback fixes not yet released upstream), builds the
+server, starts it all and adds a set of public torrent sites. Running it again updates
+everything and keeps the data and keys. Options are listed at the top of
+[`stack/install.sh`](stack/install.sh); among them:
 
-To set a TV up by hand: Options → Sync Across TVs, then enter `192.168.1.118:3100` and the
-token. Back up by copying `data/`. Stop the container first, or copy `snapshot.json` and
-`journal.jsonl` together.
+- `--import-prowlarr URL KEY` and `--import-torrserver URL` copy the sites and cache settings
+  of a Prowlarr and TorrServer you already run (`deploy.sh --import` takes them from
+  `~/.ftube/provision.env`).
+- `--also-port 3000` answers on a second port too, for TVs still set to an older Invidious at
+  the same address.
 
-Without Docker: `FTUBE_SYNC_TOKEN=… ./ftube-sync -addr :3100 -data ./data`.
+From a checkout on another machine, `deploy.sh` copies `sync-server` to the host and runs the
+installer there, into `~/ftube-sync`:
+
+```sh
+sync-server/deploy.sh root@192.168.1.118 --import   # or put the host in sync-server/host.txt
+```
+
+If `~/.ftube/provision.env` exists, the server's address, token and service addresses are
+written into it, and `android/scripts/provision.sh` passes them to each TV. Nothing secret is
+printed.
+
+Memory: about 1.2 GB for everything at rest (FlareSolverr's browser and Prowlarr are the
+largest); the server itself is capped at 256 MB, which leaves room for ffmpeg.
+
+Back up by copying `data/`, `prowlarr/` and `.env`. Stop the containers first, or copy
+`snapshot.json` and `journal.jsonl` together.
+
+### The server alone
+
+With Invidious, Prowlarr and TorrServer running elsewhere, the server alone is
+`docker compose up -d` in `sync-server` (the `docker-compose.yml` there; put `FTUBE_SYNC_TOKEN`
+in `.env`), or without Docker: `FTUBE_SYNC_TOKEN=… ./ftube-sync -addr :3100 -data ./data`.
+Their addresses then go in **Settings → Servers**.
 
 ## Connecting the TVs
 
