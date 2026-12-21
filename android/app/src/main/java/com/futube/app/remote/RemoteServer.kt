@@ -46,7 +46,7 @@ data class RemotePlayRequest(val kind: Kind, val incognito: Boolean = false) {
  * A tiny HTTP server so you can push a YouTube link to the TV instead of typing a search with the
  * remote (tvOS `RemoteServer`). Open `http://<tv-ip>:8090` on any device on the same network,
  * paste a link, and it plays. The routes match the tvOS app, so the browser extensions work
- * unchanged. Like tvOS, it only runs while fTube is on screen.
+ * unchanged. It runs while fTube is on screen and, through [ListenerService], while another app is.
  */
 class RemoteServer(private val context: Context, private val scope: CoroutineScope) {
     var isRunning by mutableStateOf(false); private set
@@ -54,6 +54,8 @@ class RemoteServer(private val context: Context, private val scope: CoroutineSco
     var addressText by mutableStateOf<String?>(null); private set
     /** Set when a client asks for something; the app shell observes this and starts playback. */
     var request by mutableStateOf<RemotePlayRequest?>(null)
+    /** Called on the main thread after a client set [request], to bring the app to the front. */
+    var onRequest: () -> Unit = {}
 
     /** Kids profiles must never be remote-controllable — that would bypass the allowlist. */
     @Volatile var isAccepting = true
@@ -62,6 +64,7 @@ class RemoteServer(private val context: Context, private val scope: CoroutineSco
 
     private var enabled = false
     private var foreground = false
+    private var daemon = false
     private var job: Job? = null
     private var socket: ServerSocket? = null
     private var nsdListener: NsdManager.RegistrationListener? = null
@@ -79,8 +82,14 @@ class RemoteServer(private val context: Context, private val scope: CoroutineSco
         sync()
     }
 
+    /** The background listener started or stopped. */
+    fun setDaemon(on: Boolean) {
+        daemon = on
+        sync()
+    }
+
     private fun sync() {
-        if (enabled && foreground) bringUp() else tearDown()
+        if (enabled && (foreground || daemon)) bringUp() else tearDown()
     }
 
     private fun bringUp() {
@@ -243,12 +252,12 @@ class RemoteServer(private val context: Context, private val scope: CoroutineSco
         // video id, and the link type is unambiguous from its scheme.
         MagnetLink.magnet(raw)?.let { magnet ->
             if (!acceptsMagnets) return error("409 Conflict", "Torrent streaming isn't set up in fTube Options.")
-            withContext(Dispatchers.Main) { request = RemotePlayRequest(RemotePlayRequest.Kind.Magnet(magnet), incognito) }
+            withContext(Dispatchers.Main) { request = RemotePlayRequest(RemotePlayRequest.Kind.Magnet(magnet), incognito); onRequest() }
             return json("200 OK", buildJsonObject { put("ok", true); put("kind", "magnet"); put("incognito", incognito) })
         }
         val id = YouTubeLink.videoId(raw) ?: return error("400 Bad Request", "That isn't a YouTube link or a magnet.")
         val start = YouTubeLink.startSeconds(raw)
-        withContext(Dispatchers.Main) { request = RemotePlayRequest(RemotePlayRequest.Kind.YouTube(id, start), incognito) }
+        withContext(Dispatchers.Main) { request = RemotePlayRequest(RemotePlayRequest.Kind.YouTube(id, start), incognito); onRequest() }
         // Not even the device log gets the id of a private watch.
         Log.i(TAG, if (incognito) "play (incognito)" else "play $id")
         return json("200 OK", buildJsonObject { put("ok", true); put("kind", "youtube"); put("videoId", id); put("incognito", incognito) })

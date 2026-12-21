@@ -166,7 +166,8 @@ data class SyncStatus(
  * ftube-sync server. Local changes queue in an outbox (kept on disk, so they survive a restart
  * or the server being down) and go up with the next sync; each sync then pulls what changed
  * since the last one. While the app is in front it syncs every [INTERVAL_MS], and shortly
- * after a local change or a server notification.
+ * after a local change or a server notification. The command channel also stays open while the
+ * background listener runs, so the web page can reach this TV when another app is on screen.
  */
 class SyncEngine(
     context: Context,
@@ -191,6 +192,8 @@ class SyncEngine(
     /** Handles what the web UI sends ("Play on Living Room"), on the main thread. */
     var onCommand: (RemoteCommand) -> Unit = {}
     private var commandLoop: Job? = null
+    private var visible = false
+    private var daemon = false
 
     private val outbox = LinkedHashMap<String, SyncRecord>()
     private val mutex = Mutex()
@@ -264,7 +267,8 @@ class SyncEngine(
 
     /** The app came to the front: sync now and then every [INTERVAL_MS]. */
     fun start() {
-        startListening()
+        visible = true
+        updateListening()
         if (loop?.isActive == true) return
         loop = scope.launch {
             while (true) {
@@ -280,8 +284,8 @@ class SyncEngine(
 
     /** The app went to the background: push what's queued and stop polling. */
     fun stop() {
-        commandLoop?.cancel()
-        commandLoop = null
+        visible = false
+        updateListening()
         loop?.cancel()
         loop = null
         scope.launch { syncNow() }
@@ -289,6 +293,20 @@ class SyncEngine(
 
     fun requestSync() {
         wake.trySend(Unit)
+    }
+
+    /** The background listener started or stopped. */
+    fun setDaemon(on: Boolean) {
+        daemon = on
+        updateListening()
+    }
+
+    private fun updateListening() {
+        if (visible || daemon) startListening()
+        else {
+            commandLoop?.cancel()
+            commandLoop = null
+        }
     }
 
     /** Forget the server we were joined to (the address changed): the next sync joins afresh. */
@@ -302,8 +320,8 @@ class SyncEngine(
     // endregion
 
     /**
-     * While the app is in front, keep a long poll open so the web UI can send this TV things to
-     * play; the server lists the TV as online for as long as it's listening.
+     * While the app is in front or the listener runs, keep a long poll open so the web UI can send
+     * this TV things to play; the server lists the TV as online for as long as it's listening.
      */
     private fun startListening() {
         if (commandLoop?.isActive == true) return
@@ -411,7 +429,7 @@ class SyncEngine(
     fun nameChanged() {
         commandLoop?.cancel()
         commandLoop = null
-        if (loop?.isActive == true) startListening()
+        updateListening()
     }
 
     /** One round: join if this TV hasn't yet, otherwise push the outbox and pull changes. */

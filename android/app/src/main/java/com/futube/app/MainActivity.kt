@@ -24,6 +24,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.darkColorScheme
 import com.futube.app.data.Video
+import com.futube.app.remote.ListenerService
 import com.futube.app.ui.ProfilePicker
 import com.futube.app.ui.ProvidePointScale
 import com.futube.app.ui.RootShell
@@ -52,19 +53,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        container.onScreen = true
         container.remote.setForeground(true)
         // Back after a while: return to "Who's watching?" rather than dropping straight into
-        // whoever was last using it — unless a video is open, so the viewer just stepped out.
+        // whoever was last using it — unless a video is open, so the viewer just stepped out, or
+        // a phone or the web page just sent something to play (it already chose the profile).
         val away = leftAt?.let { SystemClock.elapsedRealtime() - it } ?: 0
-        if (away > REASK_AFTER_MS && container.coordinator.session == null && container.coordinator.torrent == null) {
+        if (away > REASK_AFTER_MS && container.coordinator.session == null && container.coordinator.torrent == null &&
+            container.remote.request == null) {
             container.profiles.signOut()
         }
         leftAt = null
         container.sync.start()
+        ListenerService.start(this)
     }
 
     override fun onStop() {
         super.onStop()
+        container.onScreen = false
         container.remote.setForeground(false)
         container.sync.stop()
         if (leftAt == null) leftAt = SystemClock.elapsedRealtime()

@@ -1,6 +1,7 @@
 package com.futube.app
 
 import android.app.Application
+import android.content.Intent
 import android.util.Log
 import coil3.ImageLoader
 import coil3.PlatformContext
@@ -45,7 +46,7 @@ class AppContainer(app: Application) {
     val screenTime = ScreenTime(app)
     val watchList = com.futube.app.data.WatchList(app)
     val torrentQueue = TorrentQueue(scope, http)
-    val remote = RemoteServer(app, scope)
+    val remote = RemoteServer(app, scope).also { it.onRequest = { bringToFront() } }
     val coordinator = PlaybackCoordinator(scope)
     val context: Application = app
 
@@ -82,6 +83,37 @@ class AppContainer(app: Application) {
         } ?: return
         profiles.profiles.firstOrNull { it.id == cmd.profile }?.let { if (profiles.current?.id != it.id) profiles.select(it) }
         remote.request = RemotePlayRequest(kind)
+        bringToFront()
+    }
+
+    /** Whether the app is on screen. Set by MainActivity. */
+    var onScreen = false
+
+    /** Something to listen for in the background: the web page's commands or phone links. */
+    val wantsListener: Boolean get() = sync.isEnabled || settings.remoteEnabled
+
+    /**
+     * Keeps the command channel and the link receiver up while fTube is off screen
+     * ([com.futube.app.remote.ListenerService]). Applies the same kids gate as the app shell.
+     */
+    fun setListening(on: Boolean) {
+        if (on) {
+            val child = profiles.current?.isChild == true
+            remote.isAccepting = !child
+            remote.acceptsMagnets = !child && settings.torrentStreamingConfigured
+            remote.setEnabled(settings.remoteEnabled && !child)
+        }
+        remote.setDaemon(on)
+        sync.setDaemon(on)
+    }
+
+    /** A play request arrived while another app is on screen. Needs Display over other apps. */
+    private fun bringToFront() {
+        if (onScreen) return
+        runCatching {
+            context.startActivity(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        }.onFailure { Log.w("fTubeListener", "could not come to the front: ${it.javaClass.simpleName}") }
     }
 
     /** Probing MediaCodec takes ~100 ms, so it runs once, off the main thread, at launch. */

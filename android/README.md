@@ -81,7 +81,19 @@ scripts/provision.sh [--emulator]  # servers and keys from ~/.ftube/provision.en
 
 For the TV itself: `scripts/debloat.sh` turns off TCL's and Google's ad and tracking apps.
 `scripts/replace-launcher.sh` swaps Google TV's home screen for an ad-free launcher you've
-installed (Projectivy by default). Both take `--undo`.
+installed (TV Launcher by default). Both take `--undo`.
+
+fTube keeps listening while another app is on screen: a foreground service holds the sync
+server's command channel open (so the TV stays online on the web page) and the `:8090` link
+receiver up, and it starts at boot and after an update. A link or "Play on this TV" brings fTube to
+the front, which Android only allows with Display over other apps. Grant that once per TV, and on
+TCL firmware with an auto-start list, allow boot start too:
+
+```bash
+adb shell appops set com.futube.app SYSTEM_ALERT_WINDOW allow
+adb shell cmd appops set com.futube.app AUTO_START allow     # TCL, where the operation exists
+adb shell dumpsys deviceidle whitelist +com.futube.app       # keep the network in idle
+```
 
 To play a video directly over adb. It plays once a profile is chosen, and `--ez autoprofile true`
 picks the first profile for you:

@@ -325,7 +325,7 @@ private fun RemotePage(c: AppContainer) {
         FormSection("Send from Phone or Browser") {
             FormToggle(
                 "Accept links over the network", s.remoteEnabled,
-                "Open the address below on any device on this network and paste a YouTube link to play it here. Only works while fTube is on screen, and never on a kids profile.",
+                "Open the address below on any device on this network and paste a YouTube link to play it here. Works while the TV is on, even with another app open (fTube then comes to the front). Never on a kids profile.",
             ) { s.remoteEnabled = it }
             if (s.remoteEnabled) {
                 val address = c.remote.addressText
