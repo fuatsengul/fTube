@@ -11,6 +11,11 @@ A small server that keeps the TVs in a house in step. Every fTube install pointe
   OpenSubtitles login, subtitle languages and SponsorBlock choices. Picture, codec and
   "Send from Phone" stay per TV.
 
+<p align="center">
+  <img src="../docs/screenshots/web-home.jpg" alt="The web app" width="49%">
+  <img src="../docs/screenshots/web-remote.jpg" alt="Remote control for a TV" width="49%">
+</p>
+
 It also serves a **web page for the household** at `http://<host>:3100`: search YouTube,
 movies and shows (TMDb) and torrents (Prowlarr), keep a list of movies and shows to watch,
 browse each profile's history, half-watched videos and saved videos, manage profiles, kids'
@@ -39,7 +44,7 @@ sync-server/deploy.sh root@192.168.1.118     # or put the host in sync-server/ho
 
 This cross-compiles the binary and copies it to `~/ftube-sync` on the host with the Dockerfile
 and `docker-compose.yml`. It then runs `docker compose up -d` (port 3100, data in
-`~/ftube-sync/data`, 64 MB memory cap). The first deploy generates a random token into
+`~/ftube-sync/data`, 256 MB memory cap, which leaves room for ffmpeg). The first deploy generates a random token into
 `~/ftube-sync/.env` on the server. If `~/.ftube/provision.env` exists on this machine, the
 address and token are added to it, and `android/scripts/provision.sh` passes them to each TV.
 The script never prints the token.

@@ -3,7 +3,12 @@
 The Google TV port of fTube, built first for a **TCL 55A300W NXTVISION**. The full plan is in
 [`../docs/android-tv-port-plan.md`](../docs/android-tv-port-plan.md).
 
-**Status:** feature parity with the tvOS app, running on the Google TV emulator and a TCL Google TV.
+<p align="center">
+  <img src="../docs/screenshots/tv-home.jpg" alt="Home" width="49%">
+  <img src="../docs/screenshots/tv-movies.jpg" alt="Movies" width="49%">
+</p>
+
+**Status:** feature parity with the tvOS app, running on the Google TV emulator and two TCL Google TVs.
 The Google TV interface uses a D-pad and the TV’s keyboard and voice input.
 
 - **Profiles:** "Who's watching?", kids profiles, PINs, the profile editor, daily screen time with
